@@ -19,6 +19,8 @@ export type EngineCapability =
 	| "prefillCapacityRecovery"
 	/** Keeps prefix affinity for an identical request body, so capturing the final request pays off. */
 	| "prefixCacheCapture"
+	/** Can render template-only tools with API tool calling disabled, using oMLX schema normalization. */
+	| "omlxTemplateTools"
 	/** Reserves context for output, so a near-full prompt needs a tokenizer-preflight headroom fit. */
 	| "outputHeadroomGuard"
 	/** Reports an engine restart inside an HTTP 200 SSE stream as a plain error event. */
@@ -35,12 +37,12 @@ export interface EngineModel {
 const BUILTIN: Record<string, EngineCapability[]> = {
 	sushi: ["reasoningBudget", "briefReasoningInstruction", "prefillCapacityRecovery"],
 	splash: ["prefixCacheCapture", "outputHeadroomGuard", "engineRestartErrors"],
-	omlx: ["prefixCacheCapture"],
+	omlx: ["prefixCacheCapture", "omlxTemplateTools"],
 };
 
 const ALL: EngineCapability[] = [
 	"reasoningBudget", "briefReasoningInstruction", "prefillCapacityRecovery",
-	"prefixCacheCapture", "outputHeadroomGuard", "engineRestartErrors",
+	"prefixCacheCapture", "outputHeadroomGuard", "engineRestartErrors", "omlxTemplateTools",
 ];
 
 let configured: Record<string, EngineCapability[] | "all" | "none"> | undefined;

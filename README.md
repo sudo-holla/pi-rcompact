@@ -161,6 +161,7 @@ never heard of, or switch an engine off entirely:
 | `briefReasoningInstruction` | The focused-extraction instruction, used with `sushiBriefReasoning` | `sushi` |
 | `prefillCapacityRecovery` | One retry with a fresh cache prefix when the engine reports a prefill that does not fit | `sushi` |
 | `prefixCacheCapture` | Capture the exact final request and summarize against it (prefix affinity) | `splash`, `omlx` |
+| `omlxTemplateTools` | Preserve normalized tool schemas in the prompt on loopback oMLX while the summary request disables tool calls | `omlx` |
 | `outputHeadroomGuard` | Tokenizer preflight that fits the prompt into the context the engine has left for output | `splash` |
 | `engineRestartErrors` | Treat a 503 reported inside an HTTP 200 SSE stream as the retryable error it is | `splash` |
 

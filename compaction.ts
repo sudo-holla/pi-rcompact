@@ -1386,7 +1386,7 @@ export default function (pi: ExtensionAPI) {
 				maxTokens: limit,
 				onPayload: preserveCacheTail
 					? (payload: unknown) => {
-						const body=applySummaryThinking(summaryPayload(payload, snapshot!, instruction), summaryBudget);
+						const body=applySummaryThinking(summaryPayload(payload, snapshot!, instruction, model), summaryBudget);
 						return capacityRecovery ? freshSummaryPrefix(body, `${telemetry!.id}:${attemptCount}`) : body;
 					}
 					: summaryBudget !== undefined
