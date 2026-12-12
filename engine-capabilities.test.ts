@@ -16,7 +16,7 @@ const other = {provider: 'vendorx', api: 'openai-completions', id: 'model-x', ba
 test('the built-in grants reproduce the historical provider-id behaviour', () => {
   assert.deepEqual([...capabilitiesFor(sushi)].sort(), ['briefReasoningInstruction', 'prefillCapacityRecovery', 'reasoningBudget']);
   assert.deepEqual([...capabilitiesFor(splash)].sort(), ['engineRestartErrors', 'outputHeadroomGuard', 'prefixCacheCapture']);
-  assert.deepEqual([...capabilitiesFor(omlx)], ['prefixCacheCapture']);
+  assert.deepEqual([...capabilitiesFor(omlx)], ['prefixCacheCapture', 'omlxTemplateTools']);
   assert.equal(capabilitiesFor(other).size, 0);
 });
 
@@ -53,7 +53,7 @@ test('"none" removes built-in grants and a later rule can re-add a subset', () =
 
 test('"all" grants every capability and an invalid list contributes nothing', () => {
   configureEngineCapabilities({'sushi/*': 'all'});
-  assert.equal(capabilitiesFor(sushi).size, 6);
+  assert.equal(capabilitiesFor(sushi).size, 8);
   configureEngineCapabilities({'vendorx': ['not-a-capability', 'prefixCacheCapture']});
   assert.deepEqual([...capabilitiesFor(other)], ['prefixCacheCapture']);
   configureEngineCapabilities(undefined);

@@ -72,3 +72,26 @@ test('an ordinary request without a reasoning effort does not gain one',()=>{
  const out=summaryPayload({messages:[],reasoning_effort:'low'},f.snapshot,'Summarize');
  assert.equal(out.reasoning_effort,undefined,'Mirroring must not invent effort the capture never sent');
 });
+
+test('oMLX summaries keep normalized tools in the template and disable API tool calls', () => {
+  const { snapshot } = fixture();
+  const model = { provider: 'omlx', baseUrl: 'http://127.0.0.1:8013/v1' };
+  snapshot.payload.tools[0].function.parameters = {
+    required: ['options'], properties: { options: { type: 'array', items: { type: 'string' } } }, type: 'object',
+  };
+  const out = summaryPayload({ messages: [] }, snapshot, 'Summarize', model);
+  assert.equal(out.tool_choice, 'none');
+  assert.deepEqual(out.tools, snapshot.payload.tools);
+  assert.equal(JSON.stringify(out.chat_template_kwargs.tools), JSON.stringify([{
+    type: 'function',
+    function: {
+      name: 'read', description: '',
+      parameters: {
+        type: 'object',
+        properties: { options: { type: 'array', description: '', items: { type: 'string', description: '' } } },
+        required: ['options'],
+      },
+    },
+  }]));
+  assert.equal(summaryPayload({ messages: [] }, snapshot, 'Summarize', { ...model, baseUrl: 'https://example.test' }).chat_template_kwargs, undefined);
+});

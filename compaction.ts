@@ -11,7 +11,7 @@
  */
 import { readFileSync } from "node:fs";
 import { summaryThinkingBudget, applySummaryThinking, summaryReasoningInstruction, summaryOutputLimit, briefReasoningEnabled } from "./summary-thinking";
-import { configureEngineCapabilities, capabilitiesFor, type EngineCapability } from "./engine-capabilities";
+import { configureEngineCapabilities, capabilitiesFor, isLoopbackHttp, type EngineCapability } from "./engine-capabilities";
 import { isSushiPrefillRefusal, freshSummaryPrefix, isThinkingOnlySummary, needsSummaryFormatRecovery, CHECKPOINT_HEADINGS, hasCheckpointHeadings } from "./summary-recovery";
 import { registerNormalThinkingRecovery } from "./normal-thinking-recovery";
 import { capturedActivation } from "./activation";
@@ -1386,7 +1386,7 @@ export default function (pi: ExtensionAPI) {
 				maxTokens: limit,
 				onPayload: preserveCacheTail
 					? (payload: unknown) => {
-						const body=applySummaryThinking(summaryPayload(payload, snapshot!, instruction), summaryBudget);
+						const body=applySummaryThinking(summaryPayload(payload, snapshot!, instruction, model), summaryBudget);
 						return capacityRecovery ? freshSummaryPrefix(body, `${telemetry!.id}:${attemptCount}`) : body;
 					}
 					: summaryBudget !== undefined
@@ -1473,7 +1473,10 @@ export default function (pi: ExtensionAPI) {
 		validateResponse(response);
 		// One local recovery covers a thinking-only stop or an answer that ignored
 		// the checkpoint schema. Length/errors/aborts/tools never use this repair.
-		if (summaryThinkingBudget(model, 0, maxTokens) !== undefined &&
+		const canRepairCheckpoint = summaryThinkingBudget(model, 0, maxTokens) !== undefined ||
+			(model.api === "openai-completions" && isLoopbackHttp(model) &&
+				maxTokens >= 1024 && capabilitiesFor(model).has("checkpointRecovery"));
+		if (canRepairCheckpoint &&
 			(isThinkingOnlySummary(response) || needsSummaryFormatRecovery(response))) {
 			summaryRecovery = true;
 			emptySummaryRecovery = isThinkingOnlySummary(response);

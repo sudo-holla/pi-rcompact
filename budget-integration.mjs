@@ -210,6 +210,27 @@ try{
   assert.deepEqual(asks[1].tools,prefix.tools);assert.equal(asks[1].reasoning_effort,prefix.reasoning_effort);
   summaryMode='valid';
  }
+ // Simulate an engine with prefix caching and checkpoint recovery but no reasoning budget.
+ const grants={sushi:'none','sushi/*':['prefixCacheCapture','checkpointRecovery']};
+ fs.writeFileSync(path.join(agentDir,'settings.json'),JSON.stringify({...config,betterCompaction:{...config.betterCompaction,engineCapabilities:grants,verify:false}}));
+ await settings.reload();
+ for(const mode of ['format-once','missing-headings']){
+  await session.prompt('Checkpoint without a reasoning budget. '+'Verified facts. '.repeat(80));
+  const before=JSON.stringify(manager.getEntries()),start=calls.length;
+  summaryMode=mode;memoryFailures=0;
+  if(mode==='format-once')assert.equal((await session.compact()).details.summaryRecovery,'missing-sections');
+  else{
+   await assert.rejects(()=>session.compact(),/cancelled|failed/i);
+   assert.equal(JSON.stringify(manager.getEntries()),before);
+  }
+  const asks=calls.slice(start).filter(p=>!p.fixture_auxiliary);
+  assert.equal(asks.length,2);
+  for(const ask of asks)assert.equal(ask.reasoning_budget_tokens,undefined);
+  assert.deepEqual(asks[0].messages.slice(0,-1),asks[1].messages.slice(0,-1));
+  assert.equal(asks[0].reasoning_effort,asks[1].reasoning_effort);
+  summaryMode='valid';
+ }
+ fs.writeFileSync(path.join(agentDir,'settings.json'),JSON.stringify(config));await settings.reload();
  await session.prompt('Before review cancellation, five failures remain. '+'Unchanged inspection. '.repeat(80));
  const reviewOriginal=JSON.stringify(manager.getEntries());summaryMode='review-abort';
  const reviewArrived=new Promise(resolve=>abortArrived=resolve);const reviewCancelled=session.compact();
