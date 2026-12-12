@@ -10,7 +10,7 @@ import { createHeadroomGuard } from "./request-headroom";
 import { classifySplashStream } from "./provider-errors";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
-import { hasCapability } from "./engine-capabilities";
+import { hasCapability, isLoopbackHttp } from "./engine-capabilities";
 
 const MAX_SNAPSHOT_BYTES = 16 * 1024 * 1024;
 const ADAPTER = Symbol.for(REQUEST_ADAPTER_SYMBOL);
@@ -119,7 +119,44 @@ export function validateSnapshot(snapshot: Snapshot | undefined, ctx: any, proje
   return undefined;
 }
 
-export function summaryPayload(body: any, snapshot: Snapshot, instruction: string): any {
+// oMLX normalizes request tools before passing them to the chat template.
+const schemaLeadingKeys = ["type", "description", "properties", "required"];
+const schemaChildren = new Set(["items", "additionalProperties", "contains", "propertyNames", "not", "if", "then", "else"]);
+const schemaLists = new Set(["oneOf", "anyOf", "allOf", "prefixItems"]);
+
+function normalizeOmlxSchema(value: any, property = false): any {
+  if (Array.isArray(value)) return value.map(item => normalizeOmlxSchema(item));
+  if (!value || typeof value !== "object") return value;
+  const entries = Object.entries(value).map(([key, child]) => {
+    if (key === "properties" && child && typeof child === "object" && !Array.isArray(child)) {
+      return [key, Object.fromEntries(Object.entries(child).map(([name, schema]) => [name, normalizeOmlxSchema(schema, true)]))];
+    }
+    if (schemaLists.has(key) && Array.isArray(child)) {
+      return [key, child.map(schema => normalizeOmlxSchema(schema, true))];
+    }
+    return [key, normalizeOmlxSchema(child, schemaChildren.has(key))];
+  });
+  const schema = Object.fromEntries(entries);
+  if (property) schema.description = String(schema.description ?? "");
+  const keys = [
+    ...schemaLeadingKeys.filter(key => Object.hasOwn(schema, key)),
+    ...Object.keys(schema).filter(key => !schemaLeadingKeys.includes(key)).sort(),
+  ];
+  return Object.fromEntries(keys.map(key => [key, schema[key]]));
+}
+
+function omlxTemplateTools(tools: any[]): any[] {
+  return tools.filter(tool => tool.type === "function" && tool.function).map(({ function: fn }) => ({
+    type: "function",
+    function: {
+      name: fn.name,
+      description: String(fn.description ?? ""),
+      parameters: normalizeOmlxSchema(fn.parameters ?? { type: "object", properties: {} }),
+    },
+  }));
+}
+
+export function summaryPayload(body: any, snapshot: Snapshot, instruction: string, model?: Parameters<typeof hasCapability>[0]): any {
   if (!body || !Array.isArray(body.messages) || typeof instruction !== "string") throw new Error("Unsupported compaction payload");
   // Preserve the FINAL normal payload, including arbitrary future extension
   // rewrites. Only replace fields needed for a bounded, tool-free summary.
@@ -135,6 +172,12 @@ export function summaryPayload(body: any, snapshot: Snapshot, instruction: strin
   for (const key of ["temperature", "top_p", "top_k", "min_p", "presence_penalty", "frequency_penalty", "repetition_penalty", "reasoning_effort", "chat_template_kwargs"]) {
     if (key in snapshot.payload) result[key] = structuredClone(snapshot.payload[key]);
     else delete result[key];
+  }
+  // Keep the same rendered prefix while the API still disables tool use.
+  if (isLoopbackHttp(model) && hasCapability(model, "omlxTemplateTools") && Array.isArray(captured.tools)
+      && !Object.hasOwn(result.chat_template_kwargs ?? {}, "tools")) {
+    const tools = omlxTemplateTools(captured.tools);
+    if (tools?.length) result.chat_template_kwargs = { ...result.chat_template_kwargs, tools };
   }
   // Do not retain an alternative normal-task ceiling (e.g. a payload hook
   // replacing max_tokens with max_completion_tokens) beside the summary limit.
