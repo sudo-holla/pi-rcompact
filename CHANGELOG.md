@@ -10,6 +10,12 @@ traceable, and future releases are versioned from here.
 
 ## [Unreleased]
 
+### Fixed
+
+- Preserve tool definitions in the chat template when summarizing on loopback oMLX.
+  Tool-enabled sessions can reuse their cached prompt prefix during compaction while
+  the summary request keeps tool calls disabled.
+
 ## [1.1.1] - 2026-10-22
 
 ### Changed
