@@ -53,7 +53,7 @@ test('"none" removes built-in grants and a later rule can re-add a subset', () =
 
 test('"all" grants every capability and an invalid list contributes nothing', () => {
   configureEngineCapabilities({'sushi/*': 'all'});
-  assert.equal(capabilitiesFor(sushi).size, 7);
+  assert.equal(capabilitiesFor(sushi).size, 8);
   configureEngineCapabilities({'vendorx': ['not-a-capability', 'prefixCacheCapture']});
   assert.deepEqual([...capabilitiesFor(other)], ['prefixCacheCapture']);
   configureEngineCapabilities(undefined);

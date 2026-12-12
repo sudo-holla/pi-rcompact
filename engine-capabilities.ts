@@ -24,7 +24,9 @@ export type EngineCapability =
 	/** Reserves context for output, so a near-full prompt needs a tokenizer-preflight headroom fit. */
 	| "outputHeadroomGuard"
 	/** Reports an engine restart inside an HTTP 200 SSE stream as a plain error event. */
-	| "engineRestartErrors";
+	| "engineRestartErrors"
+	/** Retry an incomplete local checkpoint once without requiring a reasoning budget. */
+	| "checkpointRecovery";
 
 export interface EngineModel {
 	provider?: string;
@@ -42,7 +44,7 @@ const BUILTIN: Record<string, EngineCapability[]> = {
 
 const ALL: EngineCapability[] = [
 	"reasoningBudget", "briefReasoningInstruction", "prefillCapacityRecovery",
-	"prefixCacheCapture", "outputHeadroomGuard", "engineRestartErrors", "omlxTemplateTools",
+	"prefixCacheCapture", "outputHeadroomGuard", "engineRestartErrors", "omlxTemplateTools", "checkpointRecovery",
 ];
 
 let configured: Record<string, EngineCapability[] | "all" | "none"> | undefined;
