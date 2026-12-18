@@ -32,6 +32,7 @@ const server=http.createServer(async(req,res)=>{
  if(review)reviewCalls++;
  let verdict={valid:true,issues:[]};if(review&&(summaryMode==='review-reject'||summaryMode==='review-repair'&&reviewCalls===1))verdict={valid:false,issues:[{claim:'Full suite passed',reason:'Only a focused test ran'}]};
  let answer=review?JSON.stringify(verdict):compact?summary:'ACK';if(review&&summaryMode==='review-invalid')answer='PASS';let finish='stop';let delta={role:'assistant',content:answer};
+ if(compact&&summaryMode==='legacy-directive')delta.content+='\n- Latest instruction: create this handover only; do not continue the task.';
  if(compact&&summaryMode==='empty')delta.content='';
  if(compact&&!review&&(summaryMode==='thinking-always'||summaryMode==='thinking-once'&&memoryFailures++===0))delta={role:'assistant',reasoning_content:'I am considering the checkpoint, but stopped without an answer.',content:''};
  if(compact&&!review&&summaryMode==='format-once'&&memoryFailures++===0)delta.content='Only partial checkpoint notes.';
@@ -230,6 +231,25 @@ try{
   assert.equal(asks[0].reasoning_effort,asks[1].reasoning_effort);
   summaryMode='valid';
  }
+ // A private checkpoint request must not become the user's next instruction.
+ fs.writeFileSync(path.join(agentDir,'settings.json'),JSON.stringify({...config,betterCompaction:{
+  ...config.betterCompaction,engineCapabilities:grants,verify:false,omlxCheckpointBudgets:{['sushi/'+modelId]:1024}
+ }}));
+ await settings.reload();
+ await session.prompt('Continue investigating the unresolved failures. '+'Verified evidence. '.repeat(100));
+ const prior=structuredClone(calls.at(-1));
+ summaryMode='legacy-directive';
+ const checkpoint=await session.compact();
+ const internal=calls.at(-1);
+ assert.equal(internal.thinking_budget,1024);
+ assert.equal(internal.messages.at(-1).role,'system');
+ assert.doesNotMatch(internal.messages.at(-1).content,/create a handover|do not continue the task/i);
+ assert.deepEqual(internal.messages.slice(0,-1),prior.messages);
+ assert.doesNotMatch(checkpoint.summary,/handover only/i);
+ assert.match(checkpoint.summary,/Do not commit/);
+ summaryMode='valid';
+ await session.prompt('Check the next failure. '+'Observation. '.repeat(90));
+ assert.doesNotMatch(JSON.stringify(calls.at(-1).messages),/handover only|Internal state extraction/i);
  fs.writeFileSync(path.join(agentDir,'settings.json'),JSON.stringify(config));await settings.reload();
  await session.prompt('Before review cancellation, five failures remain. '+'Unchanged inspection. '.repeat(80));
  const reviewOriginal=JSON.stringify(manager.getEntries());summaryMode='review-abort';

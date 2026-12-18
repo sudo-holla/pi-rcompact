@@ -135,7 +135,7 @@ settings file that currently provides the `betterCompaction` section — the pro
 | `cachePolicy` | `"defer-after-miss"` | `defer` / `keep` / `native` |
 | `cacheMissMinPromptTokens` | `2048` | Below this prompt size a zero-cache-read ask is `unmeasured`, not a miss |
 | `normalThinkingRecovery` | `true` | Local-Sushi thinking-only ordinary-turn recovery |
-| `omlxCheckpointBudgets` | unset | Map exact `provider/modelId` keys to positive thinking token limits for local oMLX summaries. For example, `{"local/nano":1024}` adds a final heading checklist and sets `thinking_budget` for checkpoints while keeping the normal reasoning effort and cached prefix. |
+| `omlxCheckpointBudgets` | unset | Map exact `provider/modelId` keys to positive thinking token limits for local oMLX summaries. For example, `{"local/nano":1024}` sends checkpoint instructions as system metadata on the captured request, adds a final heading checklist and sets `thinking_budget` for checkpoints while keeping the normal reasoning effort and cached prefix. |
 | `sushiThinkingBudget` | unset | `reasoning_budget_tokens` for local Sushi summary calls |
 | `sushiMaxTokens` | unset | Total summary/revision output cap (integer ≥ 1024) |
 | `sushiBriefReasoning` | `false` | Focused-extraction instruction on budgeted Sushi summary calls |
