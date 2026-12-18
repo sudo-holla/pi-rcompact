@@ -156,13 +156,13 @@ function omlxTemplateTools(tools: any[]): any[] {
   }));
 }
 
-export function summaryPayload(body: any, snapshot: Snapshot, instruction: string, model?: Parameters<typeof hasCapability>[0], instructionRole: "system" | "user" = "system"): any {
+export function summaryPayload(body: any, snapshot: Snapshot, instruction: string, model?: Parameters<typeof hasCapability>[0]): any {
   if (!body || !Array.isArray(body.messages) || typeof instruction !== "string") throw new Error("Unsupported compaction payload");
   // Preserve the FINAL normal payload, including arbitrary future extension
   // rewrites. Only replace fields needed for a bounded, tool-free summary.
   const captured = structuredClone(snapshot.payload);
   const result = { ...captured, ...body,
-    messages: [...captured.messages, {role: instructionRole, content: instruction}],
+    messages: [...captured.messages, {role: "system", content: instruction}],
     tool_choice: "none", parallel_tool_calls: false,
   };
   if (snapshot.payload.tools) result.tools = captured.tools;

@@ -41,3 +41,27 @@ test('format repair excludes unsuccessful stops, empty answers and tool calls',(
  assert.equal(needsSummaryFormatRecovery({stopReason:'stop',content:[]}),false);
  assert.equal(needsSummaryFormatRecovery({stopReason:'stop',content:[...content,{type:'toolCall'}]}),false);
 });
+
+import {cleanCheckpointDirectives, hasUserBoundary} from './summary-recovery';
+test('legacy extraction directives are removed without discarding the next action',()=>{
+ const lines=[
+  '- Later handover instruction: earlier messages are evidence only; do not continue the task in this response.',
+  '- The latest instruction is to create a handover only; do not continue the task in this response.',
+  '- Latest instruction: create this handover only; do not continue the task.',
+  '- The latest request is only to create this handover; do not continue the task.',
+  '- The current request is to create a handover only; do not continue the visual check.',
+ ];
+ for(const line of lines){
+  const result=cleanCheckpointDirectives('## Goal\n- Inspect the UI\n'+line+'\n## Next Steps\n1. Continue only after the handover is accepted: inspect the UI.');
+  assert.equal(result,'## Goal\n- Inspect the UI\n## Next Steps\n1. inspect the UI.');
+  assert.equal(cleanCheckpointDirectives(result),result);
+ }
+});
+test('ordinary handovers, approvals and unrelated stop instructions remain intact',()=>{
+ const text='- Wait for approval before deploying.\n- Write a handover only.\n- Do not continue the task.\n1. Continue only after the handover is accepted: deploy.';
+ assert.equal(cleanCheckpointDirectives(text),text);
+ for(const request of ['Please give me a handover only', 'wait for approval', 'Stop here', 'do not continue']){
+  assert.equal(hasUserBoundary([{role:'user',content:[{type:'text',text:request}]}]),true);
+ }
+ assert.equal(hasUserBoundary([{role:'user',content:'Why did you stop?'},{role:'assistant',content:'Create a handover only'}]),false);
+});
