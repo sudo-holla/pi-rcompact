@@ -39,3 +39,15 @@ export function briefReasoningEnabled(
 ): boolean {
   return hasCapability(model, "briefReasoningInstruction") && setting === true && hasBudget;
 }
+
+/** Opt in by exact model key. Keep template effort intact so oMLX can reuse the prompt. */
+export function omlxCheckpointBudget(model: EngineModel | undefined, budgets?: Record<string, number>): number | undefined {
+  if (!model?.id || !model.provider || model.api !== "openai-completions" || !isLoopbackHttp(model)) return;
+  const value = budgets?.[model.provider + "/" + model.id];
+  if (typeof value === "number" && Number.isSafeInteger(value) && value > 0) return value;
+}
+
+export function checkpointPayload(payload: any, budget: number | undefined, omlx: boolean): any {
+  if (!omlx || budget === undefined) return applySummaryThinking(payload, budget);
+  return { ...payload, thinking_budget: budget };
+}

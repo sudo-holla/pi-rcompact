@@ -95,3 +95,14 @@ test('oMLX summaries keep normalized tools in the template and disable API tool 
   }]));
   assert.equal(summaryPayload({ messages: [] }, snapshot, 'Summarize', { ...model, baseUrl: 'https://example.test' }).chat_template_kwargs, undefined);
 });
+
+test('a direct checkpoint instruction preserves the captured prefix and leaves the default role alone',()=>{
+ const {snapshot}=fixture();
+ const messages=structuredClone(snapshot.payload.messages);
+ const body={messages:[],max_tokens:4096};
+ const direct=summaryPayload(body,snapshot,'extract',undefined,'user');
+ assert.deepEqual(direct.messages,[...messages,{role:'user',content:'extract'}]);
+ assert.equal(direct.tool_choice,'none');
+ assert.equal(summaryPayload(body,snapshot,'extract').messages.at(-1).role,'system');
+ assert.deepEqual(snapshot.payload.messages,messages);
+});
