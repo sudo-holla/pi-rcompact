@@ -10,6 +10,13 @@ traceable, and future releases are versioned from here.
 
 ## [Unreleased]
 
+### Added
+
+- Configure local oMLX checkpoint thinking budgets per model with
+  `betterCompaction.omlxCheckpointBudgets`. Opted-in models receive a direct
+  summary instruction with the required headings. Normal turns keep their
+  existing reasoning settings.
+
 ### Fixed
 
 - Preserve tool definitions in the chat template when summarizing on loopback oMLX.

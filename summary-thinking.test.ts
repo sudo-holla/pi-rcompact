@@ -32,3 +32,21 @@ test('summary output headroom is independent of the normal model output ceiling'
  for(const setting of [undefined,null,0,512,NaN,'8192',1.1])assert.equal(summaryOutputLimit(model,setting,26214),26214);
  assert.equal(summaryOutputLimit({...model,provider:'splash'},8192,26214),26214);
 });
+
+import {omlxCheckpointBudget, checkpointPayload} from './summary-thinking';
+test('oMLX checkpoint budgets require an exact local model and valid token count',()=>{
+ const local={...model,provider:'local',id:'nano'};
+ const config={'local/nano':1024};
+ assert.equal(omlxCheckpointBudget(local,config),1024);
+ for(const other of [{...local,id:'other'},{...local,provider:'other'},{...local,api:'anthropic-messages'},{...local,baseUrl:'https://example.org/v1'}])
+   assert.equal(omlxCheckpointBudget(other,config),undefined);
+ for(const n of [0,-1,1.2,NaN,Infinity])assert.equal(omlxCheckpointBudget(local,{'local/nano':n}),undefined);
+ assert.equal(omlxCheckpointBudget(local),undefined);
+});
+test('oMLX overrides only the generation budget without mutating the captured request',()=>{
+ const body={reasoning_effort:'high',thinking_budget:24576,chat_template_kwargs:{tools:[]},messages:[{role:'user',content:'prior turn'}]};
+ assert.deepEqual(checkpointPayload(body,1024,true),{...body,thinking_budget:1024});
+ assert.equal(body.thinking_budget,24576);
+ assert.equal(checkpointPayload(body,undefined,false),body);
+ assert.deepEqual(checkpointPayload(body,512,false),{...body,reasoning_budget_tokens:512});
+});
