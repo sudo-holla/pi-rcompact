@@ -169,3 +169,23 @@ export function isUnverified(queue: ReviewQueue, candidate: string | undefined |
 	const record = queue.records.get(candidate);
 	return record?.state === "rejected" || record?.state === "expired";
 }
+
+/** Only the newest checkpoint in the current branch is projected into context.
+ * Read the verdict from the journal so reload and tree navigation agree. */
+export function activeRejectedCheckpoint(
+	branch: readonly { type: string; id: string; customType?: string; data?: unknown }[],
+	reviewEntry: string,
+): string | undefined {
+	const rejected = new Set<string>();
+	for (let i = branch.length - 1; i >= 0; i--) {
+		const entry = branch[i];
+		if (entry.type === "compaction") return rejected.has(entry.id) ? entry.id : undefined;
+		if (entry.type !== "custom" || entry.customType !== reviewEntry) continue;
+		const verdict = entry.data as {piCheckpointId?: unknown; state?: unknown} | undefined;
+		if (typeof verdict?.piCheckpointId === "string" &&
+			(verdict.state === "rejected" || verdict.state === "expired")) {
+			rejected.add(verdict.piCheckpointId);
+		}
+	}
+	return undefined;
+}

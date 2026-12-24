@@ -1,3 +1,4 @@
+import { registerManager } from "./context-manager";
 /**
  * rcompact — cache-aware context compaction for Pi; a maintained fork of
  * BetterCompaction (NotSoSeriouss/BetterCompaction, MIT). See LICENSE and README.
@@ -11,21 +12,21 @@
  */
 import { readFileSync } from "node:fs";
 import { summaryThinkingBudget, checkpointPayload, omlxCheckpointBudget, summaryReasoningInstruction, summaryOutputLimit, briefReasoningEnabled } from "./summary-thinking";
-import { configureEngineCapabilities, capabilitiesFor, isLoopbackHttp, type EngineCapability } from "./engine-capabilities";
+import { configureEngineCapabilities, capabilitiesFor, isLoopbackHttp, type CapabilityRule } from "./engine-capabilities";
 import { cleanCheckpointDirectives, hasUserBoundary, isSushiPrefillRefusal, freshSummaryPrefix, isThinkingOnlySummary, needsSummaryFormatRecovery, CHECKPOINT_HEADINGS, hasCheckpointHeadings } from "./summary-recovery";
 import { registerNormalThinkingRecovery } from "./normal-thinking-recovery";
 import { capturedActivation } from "./activation";
 import { createRequestCapture, validateSnapshot, summaryPayload, supportsRequestCapture, filterFileMetadata } from "./request-snapshot";
 import { STRATEGY, REPORT_ENTRY, REVIEW_ENTRY, READABLE_REPORT_ENTRIES, READABLE_STRATEGY_ALIASES } from "./identifiers";
 import { writeFileAtomic } from "./atomic-write";
-import { DEFAULT_CACHE_MISS_MIN_PROMPT_TOKENS, measureCacheOutcome, recordCacheOutcome, selectCachePath, type CachePolicy, type CacheState } from "./cache-outcome";
-	import { createRecallArchive, renderHits, renderGenerations, searchRecall, journalScope, readJournalEntry, type JournalReader, type RecallGeneration, MAX_RECALL_LIMIT, type RecallArchive, type RecallQuery } from "./recall-archive";
+import { cacheStateKey, DEFAULT_CACHE_MISS_MIN_PROMPT_TOKENS, measureCacheOutcome, recordCacheOutcome, selectCachePath, type CachePolicy, type CacheState } from "./cache-outcome";
+	import { branchArchive, createRecallArchive, renderHits, renderGenerations, searchRecall, journalScope, readJournalEntry, type JournalReader, type RecallGeneration, MAX_RECALL_LIMIT, type RecallArchive, type RecallQuery } from "./recall-archive";
 	import {
 		createReviewQueue,
 		enqueueReview,
 		resolveReview,
 		takeResolved,
-		unverifiedCheckpoints,
+		activeRejectedCheckpoint,
 		describeReviews,
 		defaultCodes,
 		type ReviewQueue,
@@ -251,6 +252,8 @@ interface PiSettings {
 
 /** The betterCompaction section of pi's settings. */
 interface BetterCompactionSettings {
+	contextManager?: boolean;
+	remoteContextModels?: string[];
 	omlxCheckpointBudgets?: Record<string, number>;
 	/** Sushi generation-only reasoning cap. null/unset inherits; normal session reasoning is unchanged. */
 	sushiThinkingBudget?: number | null;
@@ -261,7 +264,7 @@ interface BetterCompactionSettings {
 	 * Per-engine capability grants, keyed by provider id or `provider/modelId` glob. Values are a
 	 * list of capability names, `"all"` or `"none"`, and are added to the built-in grants.
 	 */
-	engineCapabilities?: Record<string, EngineCapability[] | "all" | "none">;
+	engineCapabilities?: Record<string, CapabilityRule>;
 	/** Blocking validates before apply; background reviews at the next idle boundary. */
 	verify?: boolean | "blocking" | "background" | "off";
 	/** Explicit model-id or provider/model globs override the zero-cost heuristic. */
@@ -323,7 +326,7 @@ interface BetterCompactionSettings {
 
 /** One-line cache feedback for /rcompact: policy plus the live per-session streak. */
 /** One-line recall state for `/rcompact`. */
-function formatRecallState(archive: RecallArchive | undefined, mode: "archive" | "stored" = "archive"): string {
+function formatRecallState(archive: ReturnType<typeof branchArchive>, mode: "archive" | "stored" = "archive"): string {
 	if (!archive) return "recall: off (betterCompaction.recall; /reload after enabling)";
 	// The mode belongs in the status line: stored-journal results are unfiltered,
 	// and a reader looking only at counts cannot tell which guarantee is active.
@@ -352,11 +355,18 @@ function mergeSettings(base: Record<string, unknown>, override: Record<string, u
 	return out;
 }
 
-function readSettingsFile(path: string): Record<string, unknown> {
+function readSettingsFile(path: string, strict = false): Record<string, unknown> {
 	try {
 		const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
-		return isObject(parsed) ? parsed : {};
-	} catch {
+		if (!isObject(parsed)) throw new Error("Expected settings object");
+		if (strict && "betterCompaction" in parsed && !isObject(parsed.betterCompaction)) {
+			throw new Error("Expected betterCompaction object");
+		}
+		return parsed;
+	} catch (error) {
+		if (strict && (error as NodeJS.ErrnoException).code !== "ENOENT") {
+			throw new Error(`Cannot edit ${path}. Check file access and JSON settings.`);
+		}
 		return {};
 	}
 }
@@ -408,8 +418,11 @@ function lowThinkingCap(settings: PiSettings): number {
  * is actually in effect. Returns the path written.
  */
 function writeBetterCompactionSetting(cwd: string, patch: Partial<BetterCompactionSettings>): string {
-	const { betterCompactionSourcePath } = loadPiSettings(cwd);
-	const current = readSettingsFile(betterCompactionSourcePath);
+	// A malformed project file must never redirect an edit to global settings.
+	const project = readSettingsFile(projectSettingsPath(cwd), true);
+	const local = "betterCompaction" in project;
+	const betterCompactionSourcePath = local ? projectSettingsPath(cwd) : globalSettingsPath();
+	const current = local ? project : readSettingsFile(betterCompactionSourcePath, true);
 	const section = isObject(current.betterCompaction) ? { ...current.betterCompaction } : {};
 	Object.assign(section, patch);
 	current.betterCompaction = section;
@@ -504,9 +517,21 @@ export interface CompactionReviewData {
 }
 
 /** One-line summary of the detached review queue for /rcompact. */
-export function formatReviewState(queue: ReviewQueue | undefined, disabled: boolean): string {
+function latestCheckpointId(branch: readonly { type: string; id: string }[]) {
+	for (let i = branch.length - 1; i >= 0; i--) {
+		if (branch[i].type === "compaction") return branch[i].id;
+	}
+	return undefined;
+}
+
+export function formatReviewState(queue: ReviewQueue | undefined, disabled: boolean, branch?: Parameters<typeof activeRejectedCheckpoint>[0]): string {
 	if (disabled || !queue) return "off";
-	const stats = describeReviews(queue);
+	if (branch && activeRejectedCheckpoint(branch, REVIEW_ENTRY)) return "detached, current checkpoint unverified";
+	const id = branch && latestCheckpointId(branch);
+	const stats = describeReviews(branch ? {
+		...queue,
+		records: new Map([...queue.records].filter(([, record]) => id && record.piCheckpointId === id)),
+	} : queue);
 	if (stats.pending > 0) return `detached, ${stats.pending} awaiting an idle boundary`;
 	if (stats.rejected + stats.expired > 0) return `${stats.rejected + stats.expired} rejected checkpoint(s), still in context`;
 	return stats.passed > 0 ? "detached, verified" : "detached, none pending";
@@ -517,17 +542,20 @@ function reviewMode(settings: BetterCompactionSettings | undefined): "off" | "bl
 }
 
 export default function (pi: ExtensionAPI) {
-	const requestCapture = createRequestCapture(pi);
+	const manager = registerManager(pi, cwd => loadPiSettings(cwd).settings);
+	const requestCapture = createRequestCapture(pi, undefined, manager.project);
 	// Repair only rcompact's own old summaries in the model-facing copy.
 	// Never rewrite session history, actual user turns, or another extension's text.
 	pi.on("context", (event, ctx) => {
+		const managed = manager.context(event.messages, ctx);
+		if (managed) event = { ...event, messages: managed.messages };
 		const replacements = new Map<string, string>();
 		for (const message of event.messages) {
 			if (message.role !== "compactionSummary") continue;
 			const cleaned = cleanCheckpointDirectives(message.summary);
 			if (cleaned !== message.summary) replacements.set(message.summary, cleaned);
 		}
-		if (!replacements.size || loadPiSettings(ctx.cwd).settings.betterCompaction?.enabled === false) return;
+		if (!replacements.size || loadPiSettings(ctx.cwd).settings.betterCompaction?.enabled === false) return managed;
 		const branch = ctx.sessionManager.getBranch();
 		return { messages: event.messages.map(m => {
 			if (m.role !== "compactionSummary") return m;
@@ -550,7 +578,13 @@ export default function (pi: ExtensionAPI) {
 	pi.on("session_start", () => fallbackWarnings.clear());
 	// Reports stashed by the session_before_compact handler, emitted on
 	// session_compact (see below). Cleared on session_compact_failed.
-	const pendingReports = new Map<string, CompactionReport>();
+	const pendingCheckpoints = new Map<string, {
+		summary: string;
+		report: CompactionReport;
+		review?: DetachedReviewJob;
+		recall?: ReturnType<RecallArchive["stage"]>;
+		cache?: { key: string; state: CacheState };
+	}>();
 	const attempts = new Map<string, ReturnType<typeof createCompactionTelemetry>>();
 	// Per-session measured prefix-cache streak. In memory only: a reload or an
 	// engine restart legitimately changes cache residency, so the next captured
@@ -605,6 +639,12 @@ export default function (pi: ExtensionAPI) {
 		const job = detachedJobs.get(sessionId);
 		if (!job) return;
 		detachedJobs.delete(sessionId);
+		const checkpoint = job.queue.records.get(job.checkpointKey)?.piCheckpointId;
+		if (!checkpoint || latestCheckpointId(ctx.sessionManager.getBranch()) !== checkpoint) {
+			job.queue.records.delete(job.checkpointKey);
+			job.telemetry?.update({verificationStatus:"expired",reviewAbandoned:true});
+			return;
+		}
 		runningReviews.add(job);
 		const epoch = reviewEpoch;
 		let outcome: DetachedReviewOutcome;
@@ -624,7 +664,8 @@ export default function (pi: ExtensionAPI) {
 		// Reload/session changes retire the closure. A late verdict must never write
 		// to whichever session the host has switched to in the meantime.
 		if (epoch !== reviewEpoch || ctx.sessionManager.getSessionId() !== sessionId ||
-			!ctx.sessionManager.getBranch().some((entry: any) => entry.id === job.queue.records.get(job.checkpointKey)?.piCheckpointId)) {
+			latestCheckpointId(ctx.sessionManager.getBranch()) !== checkpoint) {
+			job.queue.records.delete(job.checkpointKey);
 			job.telemetry?.update({verificationStatus:"expired",reviewDetached:true});
 			return;
 		}
@@ -643,14 +684,14 @@ export default function (pi: ExtensionAPI) {
 		}
 	}
 
-	pi.on("session_start", () => pendingReports.clear());
+	pi.on("session_start", () => pendingCheckpoints.clear());
 	pi.on("session_start", () => cacheStates.clear());
 	pi.on("session_start", () => {
 		reviewEpoch++;
 		for (const job of [...detachedJobs.values(), ...runningReviews]) job.controller.abort();
 		reviewQueues.clear(); detachedJobs.clear();
 	});
-	pi.on("session_shutdown", () => pendingReports.clear());
+	pi.on("session_shutdown", () => pendingCheckpoints.clear());
 	pi.on("session_shutdown", () => cacheStates.clear());
 	pi.on("session_shutdown", () => {
 		reviewEpoch++;
@@ -740,15 +781,17 @@ export default function (pi: ExtensionAPI) {
 			const query = (params ?? {}) as RecallQuery & { entryId?: string; offsetChars?: number; maxChars?: number };
 			const source = resolveRecallSource(toolCtx);
 			const manager = source.manager;
+			const archive = branchArchive(recallArchive, manager);
+			const stats = archive?.describe();
 			const state = (extra: Record<string, unknown> = {}) => ({
 				content: [{ type: "text" as const, text: String(extra.text ?? "") }],
 				details: {
 					result: String(extra.result ?? ""),
 					source: String(extra.source ?? (source.mode === "stored" ? "stored-journal" : "filtered-archive")),
 					hits: Number(extra.hits ?? 0),
-					generations: recallArchive?.describe().generations ?? 0,
-					messages: recallArchive?.describe().messages ?? 0,
-					bytes: recallArchive?.describe().bytes ?? 0,
+					generations: stats?.generations ?? 0,
+					messages: stats?.messages ?? 0,
+					bytes: stats?.bytes ?? 0,
 				},
 			});
 			// entryId reads one stored entry by id, paged by characters. Read-only:
@@ -767,7 +810,7 @@ export default function (pi: ExtensionAPI) {
 					source: "stored-journal",
 				});
 			}
-			if (!recallArchive) return state({ text: "Recall archive is not active for this session.", result: "inactive" });
+			if (!archive) return state({ text: "Recall archive is not active for this session.", result: "inactive" });
 			// Stored mode reads the whole pre-compaction branch from disk - that reach
 			// beyond this process is the point of the opt-in - and labels results
 			// UNFILTERED, because the journal keeps original text and can therefore show
@@ -797,7 +840,7 @@ export default function (pi: ExtensionAPI) {
 				return state({ text: renderHits(hits, true), result: "hits", hits: hits.length, source: "stored-journal" });
 			}
 			let patternError: string | undefined;
-			const hits = searchRecall(recallArchive.generations, query, undefined, (message) => {
+			const hits = searchRecall(archive.generations, query, undefined, (message) => {
 				patternError = message;
 			});
 			if (patternError) return state({ text: patternError, result: "invalid-pattern" });
@@ -818,13 +861,13 @@ export default function (pi: ExtensionAPI) {
 		promptSnippet: "List recallable pre-compaction checkpoints",
 		parameters: { type: "object", properties: {}, additionalProperties: false },
 		async execute(_toolCallId, _params, _signal, _onUpdate, toolCtx) {
-			const archive = recallArchive;
+			const source = resolveRecallSource(toolCtx);
+			const manager = source.manager;
+			const archive = branchArchive(recallArchive, manager);
 			if (!archive) {
 				return { content: [{ type: "text" as const, text: "Recall archive is not active for this session." }], details: { result: "inactive", hits: 0, generations: 0, messages: 0, bytes: 0 } };
 			}
 			const stats = archive.describe();
-			const source = resolveRecallSource(toolCtx);
-			const manager = source.manager;
 			let modeLine = `\nmode=${source.mode}: results come from the filtered request view.`;
 			if (source.mode === "stored" && manager) {
 				const scope = journalScope(manager);
@@ -857,6 +900,10 @@ export default function (pi: ExtensionAPI) {
 
 	pi.on("session_start", (_event, ctx) => {
 		const { settings } = loadPiSettings(ctx.cwd);
+		recallArchive?.drop();
+		recallArchive = undefined;
+		recallJournalManager = undefined;
+		recallJournalMode = "archive";
 		if (!settings.betterCompaction?.recall) return;
 		// Fresh archive per session start: the archive lives in memory, so a reload
 		// or a new session legitimately discards the previous checkpoint.
@@ -900,11 +947,9 @@ export default function (pi: ExtensionAPI) {
 	pi.on("before_agent_start", (event, ctx) => {
 		// Durable rejections survive reload. Notify the NEXT ordinary model turn,
 		// not just a later compaction, using only checkpoint ids (no reviewer prose).
-		const branch: any[] = ctx.sessionManager.getBranch();
-		const latest = [...branch].reverse().find((entry: any) => entry.type === "compaction");
-		const rejected = [...branch].reverse().find((entry: any) => entry.type === "custom" && entry.customType === REVIEW_ENTRY && entry.data?.piCheckpointId === latest?.id);
-		if (rejected && ["rejected","expired"].includes(rejected.data.state)) {
-			return {systemPrompt:event.systemPrompt+`\nThe active checkpoint ${latest!.id} failed or expired evidence review. Treat its claims as unverified; check original evidence before acting. Use recall tools if enabled.`};
+		const rejected = activeRejectedCheckpoint(ctx.sessionManager.getBranch(), REVIEW_ENTRY);
+		if (rejected) {
+			return {systemPrompt:event.systemPrompt+`\nThe active checkpoint ${rejected} failed or expired evidence review. Treat its claims as unverified; check original evidence before acting. Use recall tools if enabled.`};
 		}
 	});
 
@@ -926,15 +971,24 @@ export default function (pi: ExtensionAPI) {
 	// /bc — inspect and control this extension's options.
 	const compactionCommand: Parameters<ExtensionAPI["registerCommand"]>[1] = {
 		description:
-			"rcompact: /rcompact [on|off|thinking low|off|inherit|lowbudget <tokens>|sushibudget inherit|<tokens>|report on|off|verify blocking|background|off|turnrecovery on|off|models auto|<glob>|recall on|off|archive|stored|cachepolicy defer|keep|native|check] — show or change compaction options",
+			"rcompact: /rcompact [dashboard|ledger|pin|on|off|thinking low|off|inherit|lowbudget <tokens>|budget inherit|<tokens>|report on|off|verify blocking|background|off|turnrecovery on|off|models auto|<glob>|recall on|off|archive|stored|cachepolicy defer|keep|native|check] — show or change compaction options",
 		getArgumentCompletions: (prefix) => {
-			const options = ["on", "off", "thinking", "lowbudget", "sushibudget", "report", "verify", "cachepolicy", "models", "recall", "turnrecovery", "check"];
+			const options = ["dashboard", "ledger", "pin", "on", "off", "thinking", "lowbudget", "budget", "sushibudget", "report", "verify", "cachepolicy", "models", "recall", "turnrecovery", "check"];
 			const filtered = options.filter((o) => o.startsWith(prefix.toLowerCase()));
 			return filtered.length > 0
 				? filtered.map((o) => ({ value: o, label: o, description: "rcompact option" }))
 				: null;
 		},
 		handler: async (args, ctx) => {
+			if (manager.command(args.trim(), ctx)) return;
+			const save = (patch: Partial<BetterCompactionSettings>) => {
+				try {
+					return writeBetterCompactionSetting(ctx.cwd, patch);
+				} catch (error) {
+					ctx.ui.notify(`rcompact: settings not saved. ${String(error)}`, "error");
+					return undefined;
+				}
+			};
 			const { settings, betterCompactionSource, betterCompactionSourcePath } = loadPiSettings(ctx.cwd);
 			const section: BetterCompactionSettings = settings.betterCompaction ?? {};
 			const enabled = section.enabled !== false;
@@ -944,19 +998,21 @@ export default function (pi: ExtensionAPI) {
 		if (arg === "turnrecovery" || arg.startsWith("turnrecovery ")) {
 			const value = arg.split(/\s+/)[1];
 			if (!["on", "off"].includes(value)) { ctx.ui.notify("Usage: /rcompact turnrecovery on|off", "error"); return; }
-			const path = writeBetterCompactionSetting(ctx.cwd, {normalThinkingRecovery:value === "on"});
-			ctx.ui.notify(`Sushi thinking-only turn recovery ${value} (${path}); applies to the next turn`);
+			const path = save({normalThinkingRecovery:value === "on"});
+			if (!path) return;
+			ctx.ui.notify(`Thinking-only turn recovery ${value} (${path}); applies to the next turn`);
 			return;
 		}
 		if (arg === "models" || arg.startsWith("models ")) {
 			const values = args.trim().split(/\s+/).slice(1);
 			if (!values.length) { ctx.ui.notify("Usage: /rcompact models auto|<glob> [<glob>...]", "error"); return; }
-			const path = writeBetterCompactionSetting(ctx.cwd, {models:values.length===1 && values[0]==="auto" ? undefined : values});
+			const path = save({models:values.length===1 && values[0]==="auto" ? undefined : values});
+			if (!path) return;
 			ctx.ui.notify(`rcompact: model activation updated (${path}); applies at next compaction`);
 			return;
 		}
             if (arg === "check") {
-                const result = await pi.exec(process.execPath, [join(dirname(fileURLToPath(import.meta.url)), "compatibility-check.mjs")], {timeout: 60000});
+                const result = await pi.exec(process.execPath, [join(dirname(fileURLToPath(import.meta.url)), "compatibility-check.mjs")]);
                 ctx.ui.notify(result.code === 0 ? result.stdout.trim() : "rcompact compatibility check failed. " + result.stderr.slice(-1200), result.code === 0 ? "info" : "error");
                 return;
             }
@@ -971,13 +1027,14 @@ export default function (pi: ExtensionAPI) {
 						: "";
 				ctx.ui.notify(
 					`rcompact: ${enabled ? "enabled" : "disabled"} | compaction thinking: ${thinking} | ` +
-						`report: ${report ? "on" : "off"} | evidence review: ${reviewMode(section)}${reviewMode(section)==="background"?" ("+formatReviewState(reviewQueueFor(ctx.sessionManager.getSessionId()),false)+")":""} | session thinking: ${ctx.thinkingLevel ?? "off"}${capInfo}${engineInfo} | Sushi summary budget: ${section.sushiThinkingBudget ?? "inherit"} | Sushi summary output: ${section.sushiMaxTokens ?? "inherit"} | focused extraction: ${briefReasoningEnabled(ctx.model, section.sushiBriefReasoning, summaryThinkingBudget(ctx.model, section.sushiThinkingBudget, ctx.model?.maxTokens ?? 0) !== undefined) ? "on" : "off"} | ` +
-						`thinking-only turn recovery: ${section.normalThinkingRecovery === false ? "off" : "on (one per run)"} | models: ${section.models?.join(", ") ?? "auto (zero input/cache cost)"} | ${formatCachePolicy(section.cachePolicy, cacheStates.get(ctx.sessionManager.getSessionId()))} | ${formatRecallState(recallArchive, section.recallJournal === "stored" ? "stored" : "archive")} | request snapshot: ${requestCapture.get() ? "ready" : "waiting for ordinary request"} | config: ${betterCompactionSource} (${betterCompactionSourcePath})`,
+						`report: ${report ? "on" : "off"} | evidence review: ${reviewMode(section)}${reviewMode(section)==="background"?" ("+formatReviewState(reviewQueueFor(ctx.sessionManager.getSessionId()), false, ctx.sessionManager.getBranch?.() ?? [])+")":""} | session thinking: ${ctx.thinkingLevel ?? "off"}${capInfo}${engineInfo} | Reasoning budget setting: ${section.sushiThinkingBudget ?? "inherit"} | Summary output setting: ${section.sushiMaxTokens ?? "inherit"} | focused extraction: ${briefReasoningEnabled(ctx.model, section.sushiBriefReasoning, summaryThinkingBudget(ctx.model, section.sushiThinkingBudget, ctx.model?.maxTokens ?? 0) !== undefined) ? "on" : "off"} | ` +
+						`thinking-only turn recovery: ${section.normalThinkingRecovery === false ? "off" : "on (one per run)"} | models: ${section.models?.join(", ") ?? "auto (zero input/cache cost)"} | ${formatCachePolicy(section.cachePolicy, cacheStates.get(cacheStateKey(ctx.sessionManager.getSessionId(), ctx.model)))} | ${formatRecallState(branchArchive(recallArchive,ctx.sessionManager), section.recallJournal === "stored" ? "stored" : "archive")} | request snapshot: ${requestCapture.get() ? "ready" : "waiting for ordinary request"} | config: ${betterCompactionSource} (${betterCompactionSourcePath})`,
 				);
 				return;
 			}
 			if (arg === "on" || arg === "off") {
-				const path = writeBetterCompactionSetting(ctx.cwd, { enabled: arg === "on" });
+				const path = save({ enabled: arg === "on" });
+				if (!path) return;
 				ctx.ui.notify(
 					`rcompact ${arg === "on" ? "enabled" : "disabled"} (written to ${path}; ` +
 						`applies at the next compaction)`,
@@ -990,23 +1047,25 @@ export default function (pi: ExtensionAPI) {
 					ctx.ui.notify("rcompact: usage: /rcompact thinking low|off|inherit", "error");
 					return;
 				}
-				const path = writeBetterCompactionSetting(ctx.cwd, { thinking: value });
+				const path = save({ thinking: value });
+				if (!path) return;
 				ctx.ui.notify(
 					`rcompact: compaction thinking set to ${value} (written to ${path}; ` +
 						`applies at the next compaction)`,
 				);
 				return;
 			}
-			if (arg.split(/\s+/)[0] === "sushibudget") {
+			if (["budget","sushibudget"].includes(arg.split(/\s+/)[0])) {
 				const parts = arg.split(/\s+/);
 				const raw = parts[1];
 				const value = raw === "inherit" ? null : raw === undefined ? NaN : Number(raw);
 				if (parts.length !== 2 || (value !== null && (!Number.isSafeInteger(value) || value < 0))) {
-					ctx.ui.notify("rcompact: usage: /rcompact sushibudget inherit|<tokens> (0 = no thinking)", "error");
+					ctx.ui.notify("rcompact: usage: /rcompact budget inherit|<tokens> (0 = no thinking)", "error");
 					return;
 				}
-				const path = writeBetterCompactionSetting(ctx.cwd, { sushiThinkingBudget: value });
-				ctx.ui.notify(`rcompact: Sushi summary budget ${value ?? "inherit"} (written to ${path}; applies at the next compaction; session thinking unchanged)`);
+				const path = save({ sushiThinkingBudget: value });
+				if (!path) return;
+				ctx.ui.notify(`rcompact: Reasoning budget setting ${value ?? "inherit"} (written to ${path}; applies at the next compaction; session thinking unchanged)`);
 				return;
 			}
 			if (arg.startsWith("lowbudget")) {
@@ -1016,7 +1075,8 @@ export default function (pi: ExtensionAPI) {
 					ctx.ui.notify("rcompact: usage: /rcompact lowbudget <tokens> (0 = no cap)", "error");
 					return;
 				}
-				const path = writeBetterCompactionSetting(ctx.cwd, { lowThinkingBudget: value });
+				const path = save({ lowThinkingBudget: value });
+				if (!path) return;
 				ctx.ui.notify(
 					`rcompact: low-thinking cap set to ${value === 0 ? "off" : `${value} tokens`} ` +
 						`(written to ${path}; applies at the next compaction)`,
@@ -1026,7 +1086,8 @@ export default function (pi: ExtensionAPI) {
 			if (arg.startsWith("verify")) {
 				const value=arg.split(/\s+/)[1];
 				if(!["on","off","background","blocking"].includes(value)){ctx.ui.notify("rcompact: usage: /rcompact verify blocking|background|off","error");return;}
-				const path=writeBetterCompactionSetting(ctx.cwd,{verify:value==="on"?"blocking":value as "off"|"background"|"blocking"});
+				const path = save({verify:value==="on"?"blocking":value as "off"|"background"|"blocking"});
+				if (!path) return;
 				ctx.ui.notify(`rcompact: evidence review ${value} (written to ${path}; applies at the next compaction)`);return;
 			}
 			if (arg.startsWith("recall")) {
@@ -1040,7 +1101,8 @@ export default function (pi: ExtensionAPI) {
 				const patch = modes[value]
 					? { recall: true as const, recallJournal: modes[value] }
 					: { recall: value === "on" as const };
-				const path = writeBetterCompactionSetting(ctx.cwd, patch);
+				const path = save(patch);
+				if (!path) return;
 				const suffix = !modes[value]
 					? ""
 					: value === "stored"
@@ -1058,7 +1120,8 @@ export default function (pi: ExtensionAPI) {
 					ctx.ui.notify("rcompact: usage: /rcompact cachepolicy defer|keep|native", "error");
 					return;
 				}
-				const path = writeBetterCompactionSetting(ctx.cwd, { cachePolicy: value });
+				const path = save({ cachePolicy: value });
+				if (!path) return;
 				ctx.ui.notify(
 					`rcompact: cache policy set to ${value} (written to ${path}; applies at the next compaction)`,
 				);
@@ -1070,7 +1133,8 @@ export default function (pi: ExtensionAPI) {
 					ctx.ui.notify("rcompact: usage: /rcompact report on|off", "error");
 					return;
 				}
-				const path = writeBetterCompactionSetting(ctx.cwd, { report: value === "on" });
+				const path = save({ report: value === "on" });
+				if (!path) return;
 				ctx.ui.notify(
 					`rcompact: post-compaction report ${value === "on" ? "enabled" : "disabled"} ` +
 						`(written to ${path}; applies at the next compaction)`,
@@ -1078,7 +1142,7 @@ export default function (pi: ExtensionAPI) {
 				return;
 			}
 			ctx.ui.notify(
-				"rcompact: usage: /rcompact [on|off|thinking low|off|inherit|lowbudget <tokens>|sushibudget inherit|<tokens>|report on|off|recall on|off|archive|stored|cachepolicy defer|keep|native]",
+				"rcompact: usage: /rcompact [dashboard|ledger|pin|on|off|thinking low|off|inherit|lowbudget <tokens>|budget inherit|<tokens>|report on|off|recall on|off|archive|stored|cachepolicy defer|keep|native]",
 				"error",
 			);
 		},
@@ -1129,7 +1193,7 @@ export default function (pi: ExtensionAPI) {
 		// Closed-loop cache policy: if the last captured ask was served entirely
 		// cold, the engine dropped the resident prefix and Pi's small serialized
 		// summary is the cheaper shape for this compaction.
-		const cacheKey = ctx.sessionManager.getSessionId();
+		const cacheKey = cacheStateKey(ctx.sessionManager.getSessionId(), model);
 		const cachePolicy: CachePolicy = settings.betterCompaction?.cachePolicy ?? "defer-after-miss";
 		const cacheDecision = selectCachePath(cachePolicy, cacheStates.get(cacheKey), preserveCacheTail);
 		cacheStates.set(cacheKey, cacheDecision.state);
@@ -1148,7 +1212,7 @@ export default function (pi: ExtensionAPI) {
 			}
 			return;
 		}
-		if (preserveCacheTail) {
+		if (preserveCacheTail || settings.betterCompaction?.models !== undefined) {
 			const activation = capturedActivation(model, settings.betterCompaction?.models);
 			if (!activation.enabled) { telemetry.finish("fallback",{fallbackReason:activation.reason,cacheStrategy:"native"}); return; }
 		}
@@ -1230,10 +1294,10 @@ export default function (pi: ExtensionAPI) {
 		// Loud rejection, part two: the model must not keep building on a checkpoint
 		// that failed review, and it must know the raw evidence is still reachable.
 		{
-			const unverified = unverifiedCheckpoints(reviewQueueFor(ctx.sessionManager.getSessionId()));
-			if (unverified.length > 0) {
-				promptText += `\n\nUNVERIFIED CHECKPOINTS: ${unverified.slice(0, 4).join(", ")} failed evidence review and are NOT trustworthy. Do not carry their claims forward; re-derive the facts from the current context, or use recall_before_compaction / recall_generations to read the preserved evidence.`;
-				telemetry?.update({ unverifiedCheckpoints: unverified.length });
+			const unverified = activeRejectedCheckpoint(ctx.sessionManager.getBranch(), REVIEW_ENTRY);
+			if (unverified) {
+				promptText += `\n\nUNVERIFIED CHECKPOINTS: ${unverified} failed or expired evidence review. Do not carry its claims forward; re-derive the facts from the current context, or use recall_before_compaction / recall_generations to read the preserved evidence.`;
+				telemetry?.update({ unverifiedCheckpoints: 1 });
 			}
 		}
 
@@ -1261,7 +1325,10 @@ export default function (pi: ExtensionAPI) {
 			// Full-history reuse must not send an oversized request. Leave an
 			// additional 2K margin for template/token-estimate differences.
 			const available = model.contextWindow - preparation.tokensBefore - Math.ceil(promptText.length / 4) - 2048;
-			if (available < 2048) return; // native compaction can use a shorter serialized input
+			if (available < 2048) {
+				telemetry.finish("fallback", {fallbackReason:"insufficient summary headroom", cacheStrategy:"native"});
+				return;
+			}
 			maxTokens = Math.min(maxTokens, available);
 		}
 		const reviewMaxTokens=Math.min(maxTokens,4096);
@@ -1379,6 +1446,7 @@ export default function (pi: ExtensionAPI) {
 		let attemptCount=0;
 		let inferencePhase="summary";
 		let reviewController: AbortController | undefined;
+		let draftReview: DetachedReviewJob | undefined;
 		let capacityRecovery=false;
 		let emptySummaryRecovery=false;
 		let summaryRecovery=false;
@@ -1409,22 +1477,30 @@ export default function (pi: ExtensionAPI) {
 				limit=Math.min(limit,available);
 			}
 			const callContext=instruction===promptText?requestContext:normalizeContext({messages:[...llmMessages,{role:"user",content:[{type:"text",text:instruction}],timestamp:Date.now()}]});
-			const summaryBudget = focused
+			// A reviewer also needs room to emit a verdict. Its output allowance
+			// is independent of a small summary-only ceiling or recovery budget.
+			const reviewing = inferencePhase === "verification";
+			const templateBudget = omlxBudget !== undefined && (focused || reviewing);
+			const summaryBudget = templateBudget
 				? Math.min(omlxBudget, Math.max(0, limit - 1024))
-				: inferencePhase === "verification" ? undefined : summaryThinkingBudget(model, summaryRecovery ? 0 : settings.betterCompaction?.sushiThinkingBudget, limit);
-			if (summaryBudget !== undefined) telemetry?.update({ summaryThinkingBudget: summaryBudget, summaryBriefReasoning: focused || briefReasoning });
-			if (summaryBudget !== undefined) appliedSummaryPolicy = { thinkingBudget: summaryBudget, focusedExtraction: focused || briefReasoning };
+				: summaryThinkingBudget(model, reviewing ? limit : summaryRecovery ? 0 : settings.betterCompaction?.sushiThinkingBudget, limit);
+			if (summaryBudget !== undefined && reviewing) {
+				telemetry?.update({reviewThinkingBudget: summaryBudget});
+			} else if (summaryBudget !== undefined) {
+				telemetry?.update({summaryThinkingBudget: summaryBudget, summaryBriefReasoning: focused || briefReasoning});
+				appliedSummaryPolicy = {thinkingBudget: summaryBudget, focusedExtraction: focused || briefReasoning};
+			}
 			const callOptions = {
 				...streamOptions,
 				signal: reviewController?.signal ?? signal,
 				maxTokens: limit,
 				onPayload: preserveCacheTail
 					? (payload: unknown) => {
-						const body=checkpointPayload(summaryPayload(payload, snapshot!, instruction, model), summaryBudget, focused);
+						const body=checkpointPayload(summaryPayload(payload, snapshot!, instruction, model), summaryBudget, templateBudget);
 						return capacityRecovery ? freshSummaryPrefix(body, `${telemetry!.id}:${attemptCount}`) : body;
 					}
 					: summaryBudget !== undefined
-						? (payload: unknown) => checkpointPayload(streamOptions.onPayload?.(payload) ?? payload, summaryBudget, focused)
+						? (payload: unknown) => checkpointPayload(streamOptions.onPayload?.(payload) ?? payload, summaryBudget, templateBudget)
 						: streamOptions.onPayload,
 			};
 			const stream = await ctx.modelRegistry.streamSimple(model, callContext, callOptions);
@@ -1557,8 +1633,8 @@ export default function (pi: ExtensionAPI) {
 			}
 		} else if (mode === "background") {
 			reviewController = new AbortController();
-			// Detached evidence review (1.2.6). The checkpoint is already
-			// committed at this point, and Pi 1.1.0 offers no way to edit or un-apply
+			// Prepare a review, but do not enqueue it until session_compact.
+			// Once committed, Pi offers no way to edit or un-apply
 			// a compaction entry (appendContextEdit rejects non-message targets; a
 			// leaf rewind would abandon the turns taken after the checkpoint). So the
 			// review no longer delays compaction by one or three extra slow local
@@ -1566,8 +1642,7 @@ export default function (pi: ExtensionAPI) {
 			// the user and the model loudly instead of pretending it could undo.
 			const queue = reviewQueueFor(ctx.sessionManager.getSessionId());
 			const checkpointKey = `${ctx.sessionManager.getSessionId()}:${telemetry?.id ?? Date.now()}`;
-			enqueueReview(queue, checkpointKey);
-			detachedJobs.set(ctx.sessionManager.getSessionId(), {
+			draftReview = {
 				controller: reviewController,
 				queue,
 				checkpointKey,
@@ -1624,21 +1699,18 @@ export default function (pi: ExtensionAPI) {
 						requestCapture.resume();
 					}
 				},
-			});
-			telemetry?.update({ verificationStatus: "detached", reviewScheduled: true });
+			};
 		}else telemetry?.update({verificationStatus:"disabled"});
 
-		// Only archive after a structurally valid, permitted checkpoint exists.
-		// The provider payload is authoritative: projection messages precede
-		// payload-hook redaction/pruning. Retained messages may also occur here;
-		// preserving a filtered request is preferable to guessing a cut boundary.
-		if (recallArchive && settings.betterCompaction?.recall && snapshot) {
-			const archived=recallArchive.archive(event.reason ?? "manual", snapshot.payload.messages);
-			if(archived) {
-				recallArchived={generation:archived.id,messages:archived.messages.length,bytes:archived.bytes};
-				telemetry.update({recallGeneration:archived.id,recallMessages:archived.messages.length,recallBytes:archived.bytes});
-			} else telemetry.update({recallSkipped:true});
-		}
+		// Stage only the filtered provider view. A failed save must not evict
+		// existing recall evidence or consume a generation number.
+		const stagedRecall = recallArchive && settings.betterCompaction?.recall && snapshot
+			? recallArchive.stage(event.reason ?? "manual", snapshot.payload.messages)
+			: undefined;
+		const archived = stagedRecall?.generation;
+		if (archived) {
+			recallArchived = { generation: archived.id, messages: archived.messages.length, bytes: archived.bytes };
+		} else if (recallArchive && settings.betterCompaction?.recall && snapshot) telemetry.update({recallSkipped:true});
 
 		// Pi deliberately skips metadata from hook-generated checkpoints.
 		// Merge our own latest *projected* checkpoint; older shadowed checkpoints
@@ -1673,10 +1745,11 @@ export default function (pi: ExtensionAPI) {
 		//    be emitted here: session_before_compact runs before pi applies the
 		//    compaction result, so a message appended in this handler would
 		//    claim "completed" before the compaction lifecycle is finished.
+		let stagedCache: { key: string; state: CacheState } | undefined;
 		if (preserveCacheTail) {
 			const cacheOutcome = measureCacheOutcome(response.usage, settings.betterCompaction?.cacheMissMinPromptTokens ?? DEFAULT_CACHE_MISS_MIN_PROMPT_TOKENS);
 			const nextState = recordCacheOutcome(cacheStates.get(cacheKey), cacheOutcome);
-			cacheStates.set(cacheKey, nextState);
+			stagedCache = { key: cacheKey, state: nextState };
 			telemetry.update({
 				cacheOutcome: cacheOutcome.measured ? (cacheOutcome.missed ? "miss" : "hit") : "unmeasured",
 				cachePromptTokens: cacheOutcome.promptTokens,
@@ -1684,7 +1757,7 @@ export default function (pi: ExtensionAPI) {
 				deferCompactions: nextState.deferredFor,
 			});
 		}
-		pendingReports.set(ctx.sessionManager.getSessionId(), {
+		const report: CompactionReport = {
 			totalMs: capacityRecovery || mode!=="off"?telemetry.record.elapsedMs:timing.totalMs,
 			thinkingMs: timing.thinkingMs,
 			cacheRead: response.usage.cacheRead,
@@ -1693,6 +1766,9 @@ export default function (pi: ExtensionAPI) {
 			// A detached review has not happened yet at this point: claiming
 			// "passed" here would put an unearned verification badge on the report.
 			verificationStatus: mode === "off" ? "disabled" : mode === "blocking" ? "passed" : "detached",
+		};
+		pendingCheckpoints.set(ctx.sessionManager.getSessionId(), {
+			summary, report, review: draftReview, recall: stagedRecall, cache: stagedCache,
 		});
 
 		return {
@@ -1709,7 +1785,7 @@ export default function (pi: ExtensionAPI) {
 			requestCapture.resume();
 			// Pi catches extension exceptions and otherwise falls back to native
 			// compaction. Explicitly cancel so a bad summary never replaces context.
-			pendingReports.delete(ctx.sessionManager.getSessionId());
+			pendingCheckpoints.delete(ctx.sessionManager.getSessionId());
 			ctx.ui.notify(`rcompact: ${error instanceof Error ? error.message : String(error)}; original context retained`, "error");
 			return { cancel: true };
 		}
@@ -1739,20 +1815,35 @@ export default function (pi: ExtensionAPI) {
 				estimateTokens,
 			);
 		} catch { /* A reporting failure must never invalidate a completed checkpoint. */ }
-		if(attempt){
-			const ours=(appliedEntry.details as any)?.strategy===STRATEGY;
-			// Stamp the review with Pi's real entry id as soon as it exists, so a
-			// rejection names the checkpoint the user can actually see.
-			{
-				const job = detachedJobs.get(sessionId);
-				const record = job?.queue.records.get(job.checkpointKey);
-				if (record) record.piCheckpointId = appliedEntry.id;
+		const pending = pendingCheckpoints.get(sessionId);
+		pendingCheckpoints.delete(sessionId);
+		const ours = pending && appliedEntry.details?.strategy === STRATEGY &&
+			pending.summary === appliedEntry.summary && _event.fromExtension;
+		if (attempt) {
+			attempts.delete(sessionId);
+			if (!ours) {
+				attempt.finish("native_completed", {checkpointId: appliedEntry.id, ...contextMetrics,
+					strategy: "native", verificationStatus: "not_run"});
+				return;
 			}
-			attempt.finish(ours?"completed":"native_completed",{checkpointId:appliedEntry.id,...contextMetrics,strategy:ours?STRATEGY:"native",...(!ours?{verificationStatus:"not_run"}:{})});attempts.delete(sessionId);
+			if (pending.cache) cacheStates.set(pending.cache.key, pending.cache.state);
+			if (pending.recall) {
+				const {id, messages, bytes} = pending.recall.generation;
+				recallJournalManager = ctx.sessionManager;
+				attempt.update(pending.recall.commit(appliedEntry.id)
+					? {recallGeneration:id, recallMessages:messages.length, recallBytes:bytes}
+					: {recallSkipped:true});
+			}
+			if (pending.review) {
+				const job = pending.review;
+				enqueueReview(job.queue, job.checkpointKey).piCheckpointId = appliedEntry.id;
+				detachedJobs.set(sessionId, job);
+				attempt.update({verificationStatus:"detached", reviewScheduled:true});
+			}
+			attempt.finish("completed",{checkpointId:appliedEntry.id,...contextMetrics,strategy:STRATEGY});
 		}
-		const report = pendingReports.get(sessionId);
-		if (!report) return; // built-in compaction — not ours to report
-		pendingReports.delete(sessionId); // emitted exactly once
+		if (!ours || !attempt) return;
+		const report = pending.report;
 		// Read at emit time like every other option: report=false hides it.
 		const { settings } = loadPiSettings(ctx.cwd);
 		if (settings.betterCompaction?.report === false) return;
@@ -1778,7 +1869,7 @@ export default function (pi: ExtensionAPI) {
 			const rejected=attempt.record.status==="failed";
 			attempt.finish(rejected?"failed":_event.aborted?"cancelled":"failed",{errorCategory:rejected?attempt.record.errorCategory:_event.aborted?"cancelled":"compaction_failed"});attempts.delete(ctx.sessionManager.getSessionId());
 		}
-		pendingReports.delete(ctx.sessionManager.getSessionId());
+		pendingCheckpoints.delete(ctx.sessionManager.getSessionId());
 	});
 	pi.on("session_shutdown",()=>{for(const attempt of attempts.values())if(attempt.record.status==="running")attempt.finish("interrupted");attempts.clear();});
 }

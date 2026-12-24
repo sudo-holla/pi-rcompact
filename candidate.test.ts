@@ -58,11 +58,21 @@ function createApiMock(): ApiMock {
 }
 
 /** Fire the (single) handler registered for `event` and return its result. */
+// Pi carries the accepted draft into the session_compact event.
+const drafts = new WeakMap<object, Record<string, unknown>>();
 async function fire(api: ApiMock, event: string, eventPayload: unknown, ctx: unknown) {
 	const list = api.handlers.get(event);
 	expect(list, `no handler registered for ${event}`).toBeDefined();
 	const handler = list![list!.length - 1] as (e: unknown, c: unknown) => unknown;
-	return handler(eventPayload, ctx);
+	if (event === "session_compact") {
+		const payload = eventPayload as { compactionEntry: Record<string, unknown> };
+		payload.compactionEntry = { ...drafts.get(ctx as object), ...payload.compactionEntry };
+	}
+	const result = await handler(eventPayload, ctx);
+	if (event === "session_before_compact") {
+		drafts.set(ctx as object, (result as { compaction?: Record<string, unknown> })?.compaction ?? {});
+	}
+	return result;
 }
 
 // ---------------------------------------------------------------------------
@@ -388,6 +398,16 @@ describe("post-compaction report lifecycle", () => {
 		// and it renders whenever the session is viewed interactively.
 		expect(api.entries).toHaveLength(1);
 		expect(api.entries[0]!.customType).toBe(REPORT_ENTRY);
+	});
+
+	test("a different applied summary cannot claim the draft report", async () => {
+		const api = freshExtension();
+		const ctx = makeCtx({ sessionId: "other", cwd: projectDir, notify: () => {}, messages: [] });
+		await fire(api, "session_before_compact", beforeCompactEvent("entry-2"), ctx);
+		const event = compactEvent();
+		Object.assign(event.compactionEntry, { summary: "Different summary" });
+		await fire(api, "session_compact", event, ctx);
+		expect(api.entries).toHaveLength(0);
 	});
 
 	test("keeps reports isolated per session", async () => {

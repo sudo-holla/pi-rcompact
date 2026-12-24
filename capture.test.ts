@@ -118,3 +118,19 @@ test('helper/model responses cannot confirm or invalidate another request',async
  await h.fire('message_end',{message:{role:'assistant',provider:'other',model:'model',stopReason:'error',usage:{input:100}}});
  assert.equal(h.capture.get()?.confirmed,false);
 });
+
+test('same provider and id cannot replay captures across endpoints or dialects',async()=>{
+ const h=harness();
+ h.ctx.model.baseUrl='http://localhost:5555/v1';
+ await h.start();await h.request();
+ await h.fire('message_end',{message:{role:'assistant',provider:'splash',model:'model',usage:{input:900}}});
+ const snapshot=h.capture.get();
+ const projection=buildSessionProjection(h.entries,'entry');
+ h.ctx.model.baseUrl='http://localhost:7777/v1';
+ assert.match(validateSnapshot(snapshot,h.ctx,projection,1)!,/model changed/);
+ await h.start();
+ assert.equal(h.capture.get(),undefined);
+ h.ctx.model.api='anthropic-messages';
+ await h.start();await h.request();
+ assert.equal(h.capture.get(),undefined);
+});

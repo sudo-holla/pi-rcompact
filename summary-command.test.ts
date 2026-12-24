@@ -32,6 +32,7 @@ test('config writes stage then rename, so an interrupted save cannot truncate se
   fs.mkdirSync(path.join(cwd,'.pi'));const file=path.join(cwd,'.pi/settings.json');
   const config={defaultThinkingLevel:'medium',betterCompaction:{thinking:'inherit'},unrelated:{keep:true}};
   fs.writeFileSync(file,JSON.stringify(config),{mode:0o644});
+  fs.chmodSync(file,0o644); // Establish the fixture mode even under umask 077.
   const commands=new Map<string,any>(),notifications:any[]=[];
   extension({on:()=>()=>{},registerCommand:(name:string,c:any)=>commands.set(name,c),registerEntryRenderer:()=>{}} as any);
   const ctx={cwd,thinkingLevel:'medium',ui:{notify:(...args:any[])=>notifications.push(args)}};
@@ -47,4 +48,27 @@ test('config writes stage then rename, so an interrupted save cannot truncate se
   assert.deepEqual(JSON.parse(fs.readFileSync(`${file}.bak`,'utf8')).betterCompaction.sushiThinkingBudget,4096);
   assert.deepEqual(fs.readdirSync(path.join(cwd,'.pi')).filter(n=>n.endsWith('.bak')),['settings.json.bak']);
  }finally{fs.rmSync(cwd,{recursive:true,force:true});}
+});
+
+test('broken settings never redirect project edits to global or overwrite invalid sections', async()=>{
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'rcompact-guard-'));
+ const prior=process.env.PI_CODING_AGENT_DIR;
+ try {
+  process.env.PI_CODING_AGENT_DIR=dir;
+  const global=path.join(dir,'settings.json');
+  const project=path.join(dir,'.pi/settings.json');
+  fs.mkdirSync(path.dirname(project));
+  const commands=new Map<string,any>(),messages:any[]=[];
+  extension({on:()=>()=>{},registerCommand:(n:string,c:any)=>commands.set(n,c),registerEntryRenderer:()=>{}} as any);
+  for(const [g,p] of [['{}','{'],['[]','{}'],['{"betterCompaction":','{}'],['{}','{"betterCompaction":false}']]){
+   fs.writeFileSync(global,g);fs.writeFileSync(project,p);
+   await commands.get('rcompact').handler('report off',{cwd:dir,ui:{notify:(...a:any[])=>messages.push(a)}});
+   assert.equal(fs.readFileSync(global,'utf8'),g);
+   assert.equal(fs.readFileSync(project,'utf8'),p);
+   assert.equal(messages.at(-1)[1],'error');
+  }
+ }finally{
+  if(prior===undefined)delete process.env.PI_CODING_AGENT_DIR;else process.env.PI_CODING_AGENT_DIR=prior;
+  fs.rmSync(dir,{recursive:true,force:true});
+ }
 });

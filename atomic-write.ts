@@ -1,5 +1,6 @@
-import {existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync} from "node:fs";
-import {dirname, join} from "node:path";
+import {closeSync, fchmodSync, openSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync} from "node:fs";
+import {randomUUID} from "node:crypto";
+import {basename, dirname, join} from "node:path";
 
 /**
  * Write a whole file by staging a sibling temp file and renaming it into
@@ -29,22 +30,36 @@ export function writeFileAtomic(
 	const mode = options.mode ?? (existed ? statSync(target).mode & 0o7777 : 0o600);
 	const directory = dirname(target);
 	if (!existed) mkdirSync(directory, {recursive: true, mode: 0o700});
-	const temporary = join(directory, `.${basenameOf(target)}.${suffix}.tmp`);
+	// Exclusive staging avoids reusing a stale temp file or following a link.
+	const stage = (path: string, bytes: string | Buffer, permissions: number) => {
+		const tmp = join(directory, `.${basename(path)}.${suffix}.${randomUUID()}.tmp`);
+		const fd = openSync(tmp, "wx", 0o600);
+		try {
+			try {
+				writeFileSync(fd, bytes);
+				fchmodSync(fd, permissions & 0o777);
+			} finally {
+				closeSync(fd);
+			}
+			return tmp;
+		} catch (error) {
+			try { unlinkSync(tmp); } catch { /* best effort */ }
+			throw error;
+		}
+	};
+	const temporary = stage(target, contents, mode);
+	let stagedBackup: string | undefined;
 	try {
-		writeFileSync(temporary, contents, {mode});
-		if (existed && backup) writeFileSync(join(directory, `${basenameOf(target)}.bak`), readFileSync(target, "utf8"), {mode});
+		if (existed && backup) {
+			stagedBackup = stage(target + ".bak", readFileSync(target), 0o600);
+			renameSync(stagedBackup, target + ".bak");
+			stagedBackup = undefined;
+		}
 		renameSync(temporary, target);
 	} catch (error) {
-		// Never leave staging debris behind; the original file is untouched.
-		try {
-			if (existsSync(temporary)) unlinkSync(temporary);
-		} catch {
-			/* Best effort. */
+		for (const path of [temporary, stagedBackup]) {
+			if (path) try { unlinkSync(path); } catch { /* best effort */ }
 		}
 		throw error;
 	}
-}
-
-function basenameOf(target: string): string {
-	return target.slice(target.lastIndexOf("/") + 1);
 }

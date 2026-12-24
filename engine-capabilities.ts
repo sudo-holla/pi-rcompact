@@ -32,6 +32,7 @@ export interface EngineModel {
 	provider?: string;
 	api?: string;
 	id?: string;
+	reasoning?: boolean;
 	baseUrl?: string;
 }
 
@@ -47,17 +48,19 @@ const ALL: EngineCapability[] = [
 	"prefixCacheCapture", "outputHeadroomGuard", "engineRestartErrors", "omlxTemplateTools", "checkpointRecovery",
 ];
 
-let configured: Record<string, EngineCapability[] | "all" | "none"> | undefined;
+export type CapabilityRule = EngineCapability[] | "all" | "none" | "sushi" | "splash" | "omlx";
+let configured: Record<string, CapabilityRule> | undefined;
 
 /** Install the configured overrides for the current settings. Call it on every settings load. */
 export function configureEngineCapabilities(
-	rules: Record<string, EngineCapability[] | "all" | "none"> | undefined,
+	rules: Record<string, CapabilityRule> | undefined,
 ): void {
 	configured = rules;
 }
 
 function normalize(value: unknown): EngineCapability[] | "all" | "none" | undefined {
 	if (value === "all" || value === "none") return value;
+	if (typeof value === "string" && Object.hasOwn(BUILTIN, value)) return BUILTIN[value];
 	if (!Array.isArray(value)) return undefined;
 	return value.filter((c): c is EngineCapability => ALL.includes(c as EngineCapability));
 }
@@ -81,9 +84,14 @@ export function capabilitiesFor(model: EngineModel | undefined | null): Set<Engi
 	const grants: Array<EngineCapability[] | "all" | "none"> = [];
 	for (const table of [BUILTIN, configured ?? {}]) {
 		if (!table || typeof table !== "object") continue;
-		for (const [match, raw] of Object.entries(table)) {
+		// Broad globs first, then provider defaults, then scoped model overrides.
+		const rank = (key: string) => (key.includes("/") ? 2 : 0) + (/[?*]/.test(key) ? 0 : 1);
+		const rules = Object.entries(table).sort(([a],[b]) => rank(a)-rank(b) ||
+			a.replace(/[?*]/g,"").length-b.replace(/[?*]/g,"").length || a.localeCompare(b));
+		for (const [match, raw] of rules) {
 			const value = normalize(raw as unknown);
 			if (!value || !matches(match, model)) continue;
+			if (typeof raw === "string" && Object.hasOwn(BUILTIN,raw)) grants.push("none");
 			grants.push(value);
 		}
 	}

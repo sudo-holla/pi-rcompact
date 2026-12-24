@@ -99,3 +99,16 @@ test('configured rules are validated instead of silently widening behaviour', ()
   assert.equal(capabilitiesFor(other).size, 0);
   configureEngineCapabilities(undefined);
 });
+
+test('named engine profiles and model exclusions do not depend on object order',()=>{
+ try {
+  for (const rules of [
+   {'alias/plain':'none',alias:'omlx','*':['checkpointRecovery']},
+   {'*':['checkpointRecovery'],alias:'omlx','alias/plain':'none'},
+  ] as const){
+   configureEngineCapabilities(rules as any);
+   assert.deepEqual([...capabilitiesFor({provider:'alias',id:'reasoner'})],['prefixCacheCapture','omlxTemplateTools']);
+   assert.equal(capabilitiesFor({provider:'alias',id:'plain'}).size,0);
+  }
+ } finally {configureEngineCapabilities(undefined);}
+});

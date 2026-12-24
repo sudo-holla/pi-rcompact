@@ -105,3 +105,11 @@ test('checkpoint metadata never impersonates a user turn or changes the captured
  assert.equal(direct.tool_choice,'none');
  assert.deepEqual(snapshot.payload.messages,messages);
 });
+
+test('tool-free nonreasoning routes receive no tool or budget flags',()=>{
+ const f=fixture();
+ delete f.snapshot.payload.tools;
+ f.snapshot.payload.thinking_budget=500;
+ const body=summaryPayload({messages:[]},f.snapshot,'Summarize',{reasoning:false});
+ for (const key of ['tools','tool_choice','parallel_tool_calls','reasoning_effort','thinking_budget']) assert.ok(!(key in body),key);
+});

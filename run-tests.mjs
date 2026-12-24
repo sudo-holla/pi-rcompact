@@ -1,14 +1,16 @@
 import {createRequire} from 'node:module';
-import {findPiRoot} from './pi-root.mjs';
+import {findPiRoot, piDependency} from './pi-root.mjs';
 const root=findPiRoot();
+const ai=piDependency(root,'@earendil-works/pi-ai');
+const tui=piDependency(root,'@earendil-works/pi-tui');
 const require=createRequire(root+'/package.json');
 const {createJiti}=require('jiti');
 const jiti=createJiti(import.meta.url,{moduleCache:false,alias:{
   'bun:test':new URL('./node-test-shim.mjs',import.meta.url).pathname,
-  '@earendil-works/pi-ai/compat':root+'/node_modules/@earendil-works/pi-ai/dist/compat.js',
-  '@earendil-works/pi-ai':root+'/node_modules/@earendil-works/pi-ai/dist/compat.js',
+  '@earendil-works/pi-ai/compat':ai+'/dist/compat.js',
+  '@earendil-works/pi-ai':ai+'/dist/compat.js',
   '@earendil-works/pi-coding-agent':root+'/dist/index.js',
-  '@earendil-works/pi-tui':root+'/node_modules/@earendil-works/pi-tui/dist/index.js',
+  '@earendil-works/pi-tui':tui+'/dist/index.js',
 }});
 await jiti.import(new URL('./candidate.test.ts',import.meta.url).pathname);
 
