@@ -1,6 +1,7 @@
 import { test } from "bun:test";
 import assert from "node:assert/strict";
 import {
+	branchArchive,
 	createRecallArchive,
 	journalScope,
 	readJournalEntry,
@@ -170,4 +171,35 @@ test("stored journal mode reads raw entries by id, pages, and stays read-only", 
 	});
 	assert(opaqueScope.messages[0]?.opaque?.some((note) => note.startsWith("reasoning:")), "reasoning reported as opaque");
 	assert(opaqueScope.messages[0]?.text === "", "thinking text is not surfaced as evidence");
+});
+
+test('a draft cannot evict evidence until committed, or reappear after a reset',()=>{
+ const archive=createRecallArchive({maxGenerations:1});
+ const first=archive.archive('manual',[msg('user','first')])!;
+ const draft=archive.stage('manual',[msg('user','new')])!;
+ assert.deepEqual(archive.describe().ids,[first.id]);
+ assert.equal(draft.commit(),true);
+ assert.equal(draft.commit(),false);
+ assert.deepEqual(archive.describe().ids,[draft.generation.id]);
+ const late=archive.stage('manual',[msg('user','late')])!;
+ archive.drop();
+ assert.equal(late.commit(),false);
+ assert.equal(archive.describe().generations,0);
+});
+
+test('stored entry ids cannot reach a sibling branch',()=>{
+ const sibling={id:'side',type:'message',message:msg('user','side only')};
+ const manager={getEntry:()=>sibling,getBranch:()=>[]};
+ assert.equal(readJournalEntry(manager,sibling.id),undefined);
+});
+
+test("branch recall includes shared checkpoints and excludes sibling totals", () => {
+	const archive = createRecallArchive({ maxGenerations: 2 });
+	const shared = archive.stage("manual", [msg("user", "shared")])!;
+	shared.commit("shared");
+	archive.stage("manual", [msg("user", "side")])!.commit("side");
+	const view = branchArchive(archive, { getBranch: () => [{ id: "shared", type: "compaction" }] })!;
+	assert.deepEqual(view.describe(), {
+		generations: 1, messages: 1, bytes: shared.generation.bytes, ids: [shared.generation.id],
+	});
 });

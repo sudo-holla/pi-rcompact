@@ -36,6 +36,7 @@ test('atomic write preserves the mode of an existing file',()=>{
  try{
   const file=path.join(dir,'settings.json');
   fs.writeFileSync(file,'old\n',{mode:0o644});
+  fs.chmodSync(file,0o644); // Establish the fixture mode even under umask 077.
   writeFileAtomic(file,'new\n');
   assert.equal(fs.statSync(file).mode&0o777,0o644,'must not silently tighten a file the user owns');
   assert.equal(fs.readFileSync(file,'utf8'),'new\n');
@@ -65,5 +66,18 @@ test('backup can be disabled for files whose contents are disposable',()=>{
   writeFileAtomic(file,'two\n',{backup:false,mode:0o600});
   assert.equal(fs.existsSync(`${file}.bak`),false);
   assert.equal(fs.readFileSync(file,'utf8'),'two\n');
+ }finally{fs.rmSync(dir,{recursive:true,force:true});}
+});
+
+test('a stale backup link is replaced without writing through it',()=>{
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'rcompact-backup-'));
+ try{
+  const file=path.join(dir,'settings.json'),other=path.join(dir,'unrelated');
+  fs.writeFileSync(file,'before');fs.writeFileSync(other,'untouched');
+  fs.symlinkSync(other,file+'.bak');
+  writeFileAtomic(file,'after',{mode:0o600});
+  assert.equal(fs.readFileSync(other,'utf8'),'untouched');
+  assert.equal(fs.readFileSync(file+'.bak','utf8'),'before');
+  assert.equal(fs.statSync(file+'.bak').mode&0o777,0o600);
  }finally{fs.rmSync(dir,{recursive:true,force:true});}
 });

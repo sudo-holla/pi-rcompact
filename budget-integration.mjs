@@ -182,14 +182,16 @@ try{
    assert.equal(payload.reasoning_budget_tokens,last.includes('RECOVERY: the previous attempt')?0:512,'Only the explicit recovery may lower the Sushi thinking cap');
    assert.equal(payload.reasoning_effort,'medium','Cached reasoning template must stay unchanged');
    assert.ok(String(payload.messages.at(-1).content).includes('COMPACTION REASONING:'),'Summary must request focused extraction');
-  }else assert.equal(payload.reasoning_budget_tokens,undefined,'Ordinary and review requests must retain their own thinking policy');
+  }else if(last.includes(MARKER)) {
+   assert.equal(payload.reasoning_budget_tokens,(payload.max_tokens??payload.max_completion_tokens)-1024,'Leave space for the verdict');
+  }else assert.equal(payload.reasoning_budget_tokens,undefined,'Ordinary requests retain their own thinking policy');
  }
  // Even a small summary output ceiling must not constrain optional review.
  fs.writeFileSync(path.join(agentDir,'settings.json'),JSON.stringify({...config,betterCompaction:{...config.betterCompaction,sushiMaxTokens:1024}}));
  await settings.reload();await session.prompt('Independent summary ceiling fixture. '+'Unchanged evidence. '.repeat(80));
  const ceilingStart=calls.length;await session.compact();const ceilingCalls=calls.slice(ceilingStart).filter(p=>!p.fixture_auxiliary);
  assert.equal(ceilingCalls[0].max_tokens??ceilingCalls[0].max_completion_tokens,1024);assert.equal(ceilingCalls[0].reasoning_budget_tokens,0);
- assert.equal(ceilingCalls[1].max_tokens??ceilingCalls[1].max_completion_tokens,Math.floor(.8*config.compaction.reserveTokens));assert.equal(ceilingCalls[1].reasoning_budget_tokens,undefined);
+ assert.equal(ceilingCalls[1].max_tokens??ceilingCalls[1].max_completion_tokens,Math.floor(.8*config.compaction.reserveTokens));assert.equal(ceilingCalls[1].reasoning_budget_tokens,Math.floor(.8*config.compaction.reserveTokens)-1024);
  fs.writeFileSync(path.join(agentDir,'settings.json'),JSON.stringify(config));await settings.reload();
  // Cancellation during the review phase has the same rollback guarantee as generation.
  for(const mode of ['thinking-once','format-once','thinking-always']){

@@ -24,7 +24,7 @@ export interface CacheOutcome {
 	cacheRead: number;
 	promptTokens: number;
 	missed: boolean;
-	/** False when the provider reported no usable usage at all. */
+	/** False for unusable usage or a cold prompt below the miss threshold. */
 	measured: boolean;
 }
 
@@ -37,25 +37,32 @@ export interface CacheState {
 
 export const EMPTY_CACHE_STATE: CacheState = { misses: 0, deferredFor: 0 };
 
+/** Never let a cold model consume another model's next cache probe. */
+export function cacheStateKey(session: string, model?: { provider: string; id: string; api?: string; baseUrl?: string }): string {
+	return JSON.stringify([session, model?.provider, model?.id, model?.api, model?.baseUrl]);
+}
+
 function nonNegative(value: unknown): number | undefined {
 	const number = typeof value === "number" ? value : NaN;
-	return Number.isFinite(number) && number >= 0 ? number : undefined;
+	return Number.isSafeInteger(number) && number >= 0 ? number : undefined;
 }
 
 /** Read the prefix-cache outcome from one summarization response. */
 export function measureCacheOutcome(usage: unknown, minPromptTokens = DEFAULT_CACHE_MISS_MIN_PROMPT_TOKENS): CacheOutcome {
 	const cacheRead = nonNegative((usage as CacheOutcome | undefined)?.cacheRead);
 	const input = nonNegative((usage as { input?: unknown } | undefined)?.input);
-	if (cacheRead === undefined || input === undefined) {
-		return { cacheRead: 0, promptTokens: 0, missed: false, measured: false };
-	}
-	const cacheWrite = nonNegative((usage as { cacheWrite?: unknown } | undefined)?.cacheWrite) ?? 0;
+	const write = (usage as { cacheWrite?: unknown } | undefined)?.cacheWrite;
+	const cacheWrite = write === undefined ? 0 : nonNegative(write);
+	const unknown = { cacheRead: 0, promptTokens: 0, missed: false, measured: false };
+	if (cacheRead === undefined || input === undefined || cacheWrite === undefined) return unknown;
 	const promptTokens = input + cacheRead + cacheWrite;
+	if (!Number.isSafeInteger(promptTokens) || !promptTokens) return unknown;
 	const minimum = nonNegative(minPromptTokens) ?? DEFAULT_CACHE_MISS_MIN_PROMPT_TOKENS;
-	return { cacheRead, promptTokens, missed: cacheRead === 0 && promptTokens >= minimum, measured: true };
+	const missed = cacheRead === 0 && promptTokens >= minimum;
+	return { cacheRead, promptTokens, missed, measured: cacheRead > 0 || missed };
 }
 
-/** Fold one measured outcome into the per-session streak. */
+/** Fold one measured outcome into the per-model session streak. */
 export function recordCacheOutcome(state: CacheState | undefined, outcome: CacheOutcome): CacheState {
 	const current = state ?? EMPTY_CACHE_STATE;
 	if (!outcome.measured) return current;

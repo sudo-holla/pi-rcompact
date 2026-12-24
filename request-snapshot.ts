@@ -28,6 +28,10 @@ const cleanup: FinalizationRegistry<{dispatcher: Dispatcher; session: string; re
   if (!refs?.size) held.dispatcher.observers.delete(held.session);
 }));
 
+function route(model: any) {
+  return createHash("sha256").update(JSON.stringify([model?.api,model?.baseUrl,model?.reasoning])).digest("hex");
+}
+
 export function supportsRequestCapture(model: any): boolean {
   if (model?.api !== "openai-completions") return false;
   if (hasCapability(model, "prefixCacheCapture")) return true;
@@ -68,6 +72,7 @@ export type Snapshot = {
   sessionId: string;
   provider: string;
   modelId: string;
+  route?: string;
   reasoning: unknown;
   payload: Record<string, any>;
   canonicalHashes: string[];
@@ -108,7 +113,7 @@ export function validateSnapshot(snapshot: Snapshot | undefined, ctx: any, proje
   if (!snapshot) return missingReason ?? "no ordinary request captured since session start/reload";
   if (!snapshot.confirmed) return "ordinary request has not completed successfully; use cold compaction";
   if (snapshot.sessionId !== ctx.sessionManager.getSessionId()) return "session changed";
-  if (snapshot.provider !== ctx.model?.provider || snapshot.modelId !== ctx.model?.id) return "model changed";
+  if ((snapshot.route && snapshot.route !== route(ctx.model)) || snapshot.provider !== ctx.model?.provider || snapshot.modelId !== ctx.model?.id) return "model changed";
   const reasoning = ctx.thinkingLevel === "off" ? undefined : ctx.thinkingLevel;
   if (snapshot.reasoning !== reasoning) return "thinking level changed";
   const canonical = convertToLlm(projection.messages);
@@ -167,9 +172,18 @@ export function summaryPayload(body: any, snapshot: Snapshot, instruction: strin
   };
   if (snapshot.payload.tools) result.tools = captured.tools;
   else delete result.tools;
+  if (!Array.isArray(result.tools) || !result.tools.length) {
+    delete result.tools;
+    delete result.tool_choice;
+    delete result.parallel_tool_calls;
+  }
+  if (model?.reasoning === false) {
+    for (const key of ["thinking_budget","reasoning_budget_tokens","reasoning_effort","reasoning","thinking"]) delete result[key];
+  }
   // Sampling and template flags are inherited from the real request, not from
   // an incomplete reconstruction. Output limits remain those of the summary.
   for (const key of ["temperature", "top_p", "top_k", "min_p", "presence_penalty", "frequency_penalty", "repetition_penalty", "reasoning_effort", "chat_template_kwargs"]) {
+    if (key === "reasoning_effort" && model?.reasoning === false) continue;
     if (key in snapshot.payload) result[key] = structuredClone(snapshot.payload[key]);
     else delete result[key];
   }
@@ -190,13 +204,14 @@ export function summaryPayload(body: any, snapshot: Snapshot, instruction: strin
   return result;
 }
 
-export function createRequestCapture(pi: any, startup?: {providers: string[]; streamSimple: any}) {
+export function createRequestCapture(pi: any, startup?: {providers: string[]; streamSimple: any}, project?: (payload:any, ctx:any)=>any) {
   initializeDispatchers(pi, startup?.providers, startup?.streamSimple);
   const guard=createHeadroomGuard();
   let snapshot: Snapshot | undefined;
   let missingReason = "no ordinary request captured since session start/reload";
   let pendingNormal = false;
   let boundSession: string | undefined;
+  let boundRoute: string | undefined;
   let binding: { provider: string; registered: any; original: any; wrapped: any } | undefined;
   let capturing = true;
   let liveCtx: any;
@@ -251,12 +266,15 @@ export function createRequestCapture(pi: any, startup?: {providers: string[]; st
           if (normal && marker.observed && canonicalHashes && entryIds && capturing && !retired && captureEpoch === epoch && serial === requestSerial && captureSession === boundSession) {
             try {
               if (!Array.isArray(final?.messages)) { clear("provider request format changed"); return final; }
-              const fitted=await guard(model,final,options.signal);
+              let projected = final;
+              try { if (project) projected = project(final,liveCtx); }
+              catch { /* Optional context management must never bypass the headroom guard. */ }
+              const fitted=await guard(model,projected,options.signal);
               if (!capturing || retired || captureEpoch !== epoch || serial !== requestSerial || captureSession !== boundSession) return fitted.payload;
               // One exact final payload plus small validation metadata. Do not
               // retain the raw canonical/context copies, even if a later hook
               // removed screenshots or other private data from the payload.
-              const candidate: Snapshot = { confirmed:false, inputTokens:fitted.inputTokens, sessionId:captureSession!, provider:model.provider, modelId:model.id, reasoning:options.reasoning, payload:fitted.payload, canonicalHashes, entryIds };
+              const candidate: Snapshot = { confirmed:false, inputTokens:fitted.inputTokens, sessionId:captureSession!, provider:model.provider, modelId:model.id, route:route(model), reasoning:options.reasoning, payload:fitted.payload, canonicalHashes, entryIds };
               const size = Buffer.byteLength(JSON.stringify(candidate));
               if (size > MAX_SNAPSHOT_BYTES) { clear(`captured provider request exceeds 16 MiB safety limit (${size} bytes)`); return fitted.payload; }
               snapshot = { ...candidate, payload: structuredClone(fitted.payload) };
@@ -279,6 +297,7 @@ export function createRequestCapture(pi: any, startup?: {providers: string[]; st
   const bind = (_event: any, ctx: any) => {
     detach();
     clear(); retired = false; capturing = true; liveCtx = ctx; boundSession = ctx.sessionManager.getSessionId();
+    boundRoute = JSON.stringify([ctx.model?.id,route(ctx.model)]);
     if (!supportsRequestCapture(ctx.model)) return;
     if (typeof pi.registerProvider !== "function" || typeof ctx.modelRegistry.getProvider !== "function") return;
     const providerId = ctx.model.provider;
@@ -308,7 +327,7 @@ export function createRequestCapture(pi: any, startup?: {providers: string[]; st
   pi.on("session_start", bind);
   // SDK clients may begin prompts without emitting the UI startup event.
   pi.on("before_agent_start", (event: any, ctx: any) => {
-    if (!binding || binding.provider !== ctx.model?.provider || boundSession !== ctx.sessionManager.getSessionId() || (supportsRequestCapture(ctx.model) && !ownsProvider(ctx))) bind(event, ctx);
+    if (boundRoute !== JSON.stringify([ctx.model?.id,route(ctx.model)]) || !binding || binding.provider !== ctx.model?.provider || boundSession !== ctx.sessionManager.getSessionId() || (supportsRequestCapture(ctx.model) && !ownsProvider(ctx))) bind(event, ctx);
   });
   pi.on("model_select", bind);
   pi.on("thinking_level_select", () => clear("thinking level changed since capture"));

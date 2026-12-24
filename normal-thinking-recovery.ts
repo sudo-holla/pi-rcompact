@@ -1,4 +1,4 @@
-/** One recovery per user run for local Sushi's successful thinking-only stops. */
+/** One recovery per user run for supported engines with successful thinking-only stops. */
 import { Text } from "@earendil-works/pi-tui";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { isThinkingOnlySummary } from "./summary-recovery";
@@ -8,7 +8,7 @@ export interface NormalRecoverySettings { enabled?: boolean; normalThinkingRecov
 export function registerNormalThinkingRecovery(pi: ExtensionAPI, settings: (cwd: string) => NormalRecoverySettings) {
   pi.registerEntryRenderer<{status?:string}>("sushi-turn-recovery", (entry, _options, theme) => {
     if (entry.data?.status !== "exhausted") return undefined;
-    return new Text(theme.fg("warning", "Sushi stopped without answering again. Recovery is exhausted; send a new instruction to continue."), 0, 0);
+    return new Text(theme.fg("warning", "The model stopped without answering again. Recovery is exhausted; send a new instruction to continue."), 0, 0);
   });
   let sessionId: string | undefined;
   let used = false;
@@ -55,16 +55,16 @@ export function registerNormalThinkingRecovery(pi: ExtensionAPI, settings: (cwd:
     if (used) {
       if (warned) return;
       warned = true;
-      if (ctx.hasUI) ctx.ui.notify("Sushi stopped without answering again. Automatic recovery is exhausted; send a new instruction to continue.", "warning");
+      if (ctx.hasUI) ctx.ui.notify("The model stopped without answering again. Automatic recovery is exhausted; send a new instruction to continue.", "warning");
       return { entries: [{ type: "custom", customType: "sushi-turn-recovery", data: { status: "exhausted", attempt: 1, reason: "thinking-only" } }] };
     }
     used = true; pendingBudget = true;
-    if (ctx.hasUI) ctx.ui.notify("Sushi stopped during thinking. Recovering once.", "warning");
+    if (ctx.hasUI) ctx.ui.notify("The model stopped during thinking. Recovering once.", "warning");
     // A public boundary draft becomes a real user-role instruction in the next
     // request, satisfying Pi's continuation contract without altering old history.
     return { continue: true, entries: [{
       type: "custom_message", customType: "sushi-turn-recovery",
-      content: "Sushi stopped before responding. Continue the current task from the recorded results; complete the next action or answer without repeating completed actions.",
+      content: "The model stopped before responding. Continue the current task from the recorded results; complete the next action or answer without repeating completed actions.",
       display: true, details: { status: "retrying", attempt: 1, reason: "thinking-only" },
     }] };
   });

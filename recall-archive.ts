@@ -28,6 +28,7 @@ export interface RecallMessage {
 }
 
 export interface RecallGeneration {
+	checkpointId?: string;
 	/** Monotonic per-process id; the compaction that produced this entry. */
 	id: number;
 	reason: string;
@@ -106,6 +107,7 @@ function safeJson(value: unknown): string {
 
 export interface RecallArchive {
 	generations: RecallGeneration[];
+	stage(reason: string, messages: any[], capturedAt?: number): { generation: RecallGeneration; commit(checkpointId?: string): boolean } | undefined;
 	archive(reason: string, messages: any[], capturedAt?: number): RecallGeneration | undefined;
 	search(query: RecallQuery): RecallHit[];
 	describe(): { generations: number; messages: number; bytes: number; ids: number[] };
@@ -120,6 +122,7 @@ export function createRecallArchive(limits: RecallLimits = {}): RecallArchive {
 	}
 	const generations: RecallGeneration[] = [];
 	let nextId = 1;
+	let epoch = 0;
 	let totalBytes = 0;
 
 	const trim = () => {
@@ -131,18 +134,29 @@ export function createRecallArchive(limits: RecallLimits = {}): RecallArchive {
 
 	return {
 		generations,
-		archive(reason, messages, capturedAt = Date.now()) {
+		archive(reason, messages, capturedAt) {
+			const staged = this.stage(reason, messages, capturedAt);
+			return staged?.commit() ? staged.generation : undefined;
+		},
+		stage(reason, messages, capturedAt = Date.now()) {
 			const archived = messages.map(toRecallMessage).filter((m): m is RecallMessage => m !== undefined);
 			if (archived.length === 0) return undefined;
 			const bytes = Buffer.byteLength(JSON.stringify(archived));
 			// A single oversized checkpoint must not bypass the advertised cap or
 			// evict useful older evidence only to leave an empty archive.
 			if (bytes > caps.maxBytes) return undefined;
-			const generation: RecallGeneration = { id: nextId++, reason, capturedAt, messages: archived, bytes };
-			generations.push(generation);
-			totalBytes += bytes;
-			trim();
-			return generation;
+			// Keep the previous generation available until Pi confirms the save.
+			const generation: RecallGeneration = { id: nextId, reason, capturedAt, messages: archived, bytes };
+			const stagedEpoch = epoch;
+			return { generation, commit(checkpointId) {
+				if (epoch !== stagedEpoch || nextId !== generation.id) return false;
+				generation.checkpointId = checkpointId;
+				nextId++;
+				generations.push(generation);
+				totalBytes += bytes;
+				trim();
+				return true;
+			} };
 		},
 		search(query) {
 			return searchRecall(generations, query, caps);
@@ -156,6 +170,7 @@ export function createRecallArchive(limits: RecallLimits = {}): RecallArchive {
 			};
 		},
 		drop() {
+			epoch++;
 			generations.length = 0;
 			totalBytes = 0;
 		},
@@ -386,7 +401,7 @@ export function readJournalEntry(
 	offsetChars = 0,
 	maxChars = 4000,
 ): { text: string; totalChars: number; opaque?: string[] } | undefined {
-	const entry = manager.getEntry(entryId);
+	const entry = manager.getBranch().find(candidate => candidate.id === entryId);
 	if (!entry) return undefined;
 	const message = entry.type === "message" ? entry.message : undefined;
 	if (!message) return { text: `[entry ${entryId} type=${entry.type ?? "unknown"}: no message text]`, totalChars: 0 };
@@ -400,5 +415,22 @@ export function readJournalEntry(
 		text: full.slice(start, start + width),
 		totalChars: full.length,
 		...(converted?.opaque ? { opaque: converted.opaque } : {}),
+	};
+}
+
+/** Restrict both searchable text and counts to checkpoints on this branch.
+ * An ancestor checkpoint remains available on either side of a fork. */
+export function branchArchive(archive: RecallArchive | undefined, manager?: Pick<JournalReader, "getBranch">) {
+	if (!archive) return undefined;
+	const ids = new Set(manager?.getBranch().filter(e => e.type === "compaction").map(e => e.id));
+	const generations = archive.generations.filter(g => g.checkpointId && ids.has(g.checkpointId));
+	return {
+		generations,
+		describe: () => ({
+			generations: generations.length,
+			messages: generations.reduce((n,g) => n + g.messages.length, 0),
+			bytes: generations.reduce((n,g) => n + g.bytes, 0),
+			ids: generations.map(g => g.id),
+		}),
 	};
 }

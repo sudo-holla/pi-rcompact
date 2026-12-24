@@ -20,6 +20,7 @@ export const READABLE_STRATEGY_ALIASES = [STRATEGY, "better-compaction"] as cons
 /** Custom entry types (report appended after a compaction, review verdict). */
 export const REPORT_ENTRY = "rcompact-report";
 export const REVIEW_ENTRY = "rcompact-review";
+export const TASK_PIN_ENTRY = "rcompact-task-pin-v1";
 
 /**
  * Entry-type aliases from earlier naming eras, registered for READ only so an

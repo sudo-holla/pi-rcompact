@@ -50,3 +50,9 @@ test('oMLX overrides only the generation budget without mutating the captured re
  assert.equal(checkpointPayload(body,undefined,false),body);
  assert.deepEqual(checkpointPayload(body,512,false),{...body,reasoning_budget_tokens:512});
 });
+
+test('explicit nonreasoning models reject both budget dialects',()=>{
+ const plain={...model,id:'small',reasoning:false};
+ assert.equal(summaryThinkingBudget(plain,512,4096),undefined);
+ assert.equal(omlxCheckpointBudget(plain,{'sushi/small':512}),undefined);
+});

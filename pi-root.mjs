@@ -1,3 +1,4 @@
+import {createRequire} from 'node:module';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -50,4 +51,15 @@ export function findPiRoot() {
     `Pi runtime not found. Install ${PKG} (npm install -g ${PKG}) or set PI_TEST_ROOT ` +
     `to the installed package directory. Looked in:\n  ${[...new Set(candidates)].join('\n  ')}`,
   );
+}
+
+// pi-ai/compat is ESM-only. Resolve its package using Pi's own Node search
+// paths, including installations where npm hoists dependencies beside Pi.
+export function piDependency(root, name) {
+  const fromPi = createRequire(path.join(root, 'package.json'));
+  for (const directory of fromPi.resolve.paths(name) ?? []) {
+    const candidate = path.join(directory, name);
+    if (fs.existsSync(path.join(candidate, 'package.json'))) return candidate;
+  }
+  throw new Error(`Missing ${name} in the dependency tree of ${root}`);
 }

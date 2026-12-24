@@ -30,6 +30,7 @@
   },
   "files": [
     "compaction.ts",
+    "context-manager.ts",
     "atomic-write.ts",
     "version.ts",
     "compatibility-check.mjs",
@@ -56,7 +57,7 @@
     "tsconfig.json"
   ],
   "scripts": {
-    "test": "node run-tests.mjs && node integration-test.mjs && HOOK_ORDER=before node integration-test.mjs && node budget-integration.mjs && HOOK_ORDER=before node budget-integration.mjs && node normal-recovery-integration.mjs && HOOK_ORDER=before node normal-recovery-integration.mjs && node headroom-integration.mjs && node upgrade-test.mjs && node screenshot-integration.mjs",
+    "test": "node run-tests.mjs && node provider-integration.mjs && node integration-test.mjs && HOOK_ORDER=before node integration-test.mjs && node budget-integration.mjs && HOOK_ORDER=before node budget-integration.mjs && node normal-recovery-integration.mjs && HOOK_ORDER=before node normal-recovery-integration.mjs && node headroom-integration.mjs && node upgrade-test.mjs && node screenshot-integration.mjs",
     "test:unit": "node run-tests.mjs",
     "typecheck": "node typecheck.mjs",
     "check": "node compatibility-check.mjs",

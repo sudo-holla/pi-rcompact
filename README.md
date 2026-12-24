@@ -97,9 +97,9 @@ settings file that currently provides the `betterCompaction` section — the pro
 | `/rcompact on` / `off` | Enable rcompact, or hand compaction back to Pi native without disabling Pi's automatic compaction |
 | `/rcompact thinking low\|off\|inherit` | Thinking level for the summarization call (see [thinking](#thinking-and-summary-length)) |
 | `/rcompact lowbudget <tokens>` | Max thinking tokens when the summary runs at `low` (`0` = no cap) |
-| `/rcompact sushibudget inherit\|<tokens>` | Engine-side reasoning budget for local Sushi summary calls (`0` forces immediate closure) |
+| `/rcompact sushibudget inherit\|<tokens>` | Alias of `/rcompact budget` for engines supporting generation-time reasoning budgets (`0` forces immediate closure) |
 | `/rcompact verify blocking\|background\|off` | Evidence review policy (see [review](#evidence-review)) |
-| `/rcompact turnrecovery on\|off` | One recovery continuation for local-Sushi thinking-only ordinary turns |
+| `/rcompact turnrecovery on\|off` | One recovery continuation for supported local engine thinking-only ordinary turns |
 | `/rcompact models auto\|<glob> [<glob>…]` | Which models may use the long captured-request ask; `*` and `?` supported, case-insensitive |
 | `/rcompact recall on\|off\|archive\|stored` | Recall tools over the transcript compaction replaced. Needs `/reload` |
 | `/rcompact cachepolicy defer\|keep\|native` | What a *measured* prefix-cache miss does to the next compaction |
@@ -134,7 +134,7 @@ settings file that currently provides the `betterCompaction` section — the pro
 | `models` | unset | Explicit model globs that may use the captured-request ask; otherwise only models reporting zero input **and** zero cache-read price |
 | `cachePolicy` | `"defer-after-miss"` | `defer` / `keep` / `native` |
 | `cacheMissMinPromptTokens` | `2048` | Below this prompt size a zero-cache-read ask is `unmeasured`, not a miss |
-| `normalThinkingRecovery` | `true` | Local-Sushi thinking-only ordinary-turn recovery |
+| `normalThinkingRecovery` | `true` | Supported local engine thinking-only ordinary-turn recovery |
 | `omlxCheckpointBudgets` | unset | Map exact `provider/modelId` keys to positive thinking token limits for local oMLX summaries. For example, `{"local/nano":1024}` sends checkpoint instructions as system metadata on the captured request, adds a final heading checklist and sets `thinking_budget` for checkpoints while keeping the normal reasoning effort and cached prefix. |
 | `sushiThinkingBudget` | unset | `reasoning_budget_tokens` for local Sushi summary calls |
 | `sushiMaxTokens` | unset | Total summary/revision output cap (integer ≥ 1024) |
@@ -149,12 +149,14 @@ happens and how much tail is kept. rcompact changes *how the summary is asked fo
 
 ### Engine capabilities
 
-Behaviour that depends on what a serving engine supports is granted per engine in
-`engineCapabilities` rather than being gated on a provider id. Keys are provider ids or
-`provider/modelId` globs (`*` and `?`, case-insensitive — the same language as `models`); values
-are a list of capability names, `"all"`, or `"none"`. Configured rules are added to the built-in
-grants in order, and `"none"` clears grants, so a rule can enable an engine the built-in table has
-never heard of, or switch an engine off entirely:
+Pi supplies the active model, API, reasoning support, context window and output
+limit. Use `engineCapabilities` for engine extensions. Provider names and
+`provider/modelId` globs accept `*` and `?` and ignore case. A named profile
+(`"sushi"`, `"omlx"` or `"splash"`) replaces prior grants with that engine's
+defaults. A list adds capabilities, `"all"` adds every capability and `"none"`
+clears prior grants. Provider globs apply first, then exact providers, then
+model globs and finally exact models. Within a group, more literal characters
+take precedence. Non-reasoning models skip thinking budgets.
 
 | Capability | What it enables | Built-in grants |
 | --- | --- | --- |
@@ -169,6 +171,8 @@ never heard of, or switch an engine off entirely:
 
 ```json
 "engineCapabilities": {
+  "my-server": "omlx",
+  "my-server/legacy-*": "none",
   "myllama": ["prefixCacheCapture", "outputHeadroomGuard"],
   "splash/legacy-*": "none"
 }
@@ -187,7 +191,7 @@ reason instead of failing silently:
 1. **Captured request** — the exact final OpenAI-compatible payload of the last
    successful ordinary request (messages, tools, sampling, template flags, after every
    context and payload hook). The summary instruction is appended as the final message,
-   so the prefix stays byte-identical and the engine serves it from cache.
+   so the engine can reuse the matching prefix when available.
 2. **Serialized prefix** — for APIs rcompact cannot capture: it reconstructs the
    conversation from Pi's entries and sends the same compact-this-transcript shape.
    Pi's `keepRecentTokens` tail is still excluded so the summary does not re-describe
@@ -207,9 +211,71 @@ that produced it, revises once after a rejection, and retains history if the sec
 verdict fails too. `"background"` applies a structurally valid summary immediately,
 labels review pending, and reviews at the next idle boundary; a rejection writes a
 durable warning that tells the next model turn to treat that checkpoint as unverified.
+On local engines supporting a generation budget, reviews reserve 1,024 output
+tokens for the verdict. This budget is independent of the summary ceiling.
 Review adds real latency — tens of seconds on a long transcript — because it is a second
 inference call. It is a second reading *by the same model*, not independent
 verification, and it cannot guarantee a summary is free of unsupported claims.
+
+### Managing long coding sessions
+
+Set `betterCompaction.contextManager` to `true` in Pi's global settings and
+run `/reload`. The default is off. Management respects the model filter and works on loopback HTTP and HTTPS
+endpoints. To allow pinned task notes and context management on a hosted
+endpoint, explicitly list it in `betterCompaction.remoteContextModels`, e.g.
+`["hosted/my-model"]`. This opt-in is separate from the cost gate for replaying
+a full request. The
+`rcompact_page` declaration adds some input tokens even on short turns.
+Disable the setting and reload to remove it.
+
+- `/rcompact dashboard` shows the last request's estimated context, previous
+  cache fraction, soft trigger, tool text omitted and branch checkpoint count.
+  Omitted tokens are a rough character-based estimate. Pi's actual usage can
+  differ, especially with images and code.
+- `/rcompact ledger` also shows the latest checkpoint's goal, constraints,
+  decisions and next steps. Treat these as model-generated summaries.
+- `/rcompact pin goal Fix exponential backoff` records a durable task note on
+  this branch. Other fields are `constraint`, `decision`, `next` and `correction`.
+  Each has one value of up to 400 characters. Supply the field alone to clear
+  it or use `/rcompact pin clear`. Pins enter the model context on the next
+  user turn and after checkpoints. Clearing or replacing a pin removes the old injected note from subsequent
+  requests. Earlier entries remain in the session journal. Existing model
+  replies and summaries are not rewritten. Keep secrets out of pins.
+
+**Portable mode.** With Anthropic Messages, OpenAI Responses and other Pi
+adapters without a Chat Completions capture, rcompact works on Pi messages.
+Paging changes the window shown in the original tool result on the next turn.
+Only metadata is retained for paging. Downstream filters still see that
+message. After it leaves context, read the source again. Automatic retrieval
+from the filtered text archive is specific to the captured path. The dashboard
+shows the selected mode. A model switch resets temporary pages and preserves
+branch pins.
+
+**Tool output.** Large successful text results from read (16,000 characters),
+bash, grep, find and ls (8,000) retain their beginning and end. Pi's transcript
+is unchanged. A model can call `rcompact_page` with the displayed key and an
+optional literal `find` or zero-based `offset` to read a 4,000-character page.
+In captured mode the store uses provider-filtered text, holds up to 16 MiB of UTF-8 output in
+memory and resets on reload, session or model change. Removing or changing a result in the filtered request revokes its old key.
+When Pi confirms compaction, previously filtered results before its retained
+tail remain available only on branches containing that checkpoint.
+There is no paging when the tool is absent from the outgoing request.
+
+**Returning to earlier work.** Ask e.g. “Recall earlier SERVICE_TRACE”.
+A matching identifier can reveal a short, quoted passage inside the original
+tool result. Live excerpts use the current filtered request. After compaction,
+quoted checkpoint excerpts go through the normal request filters again. Treat it as untrusted historical data. Only the active branch
+is eligible. Successful Pi edit/write operations supersede prior reads of
+the same resolved path. Shell edits, external changes and symlink aliases may
+go undetected. Re-read files before changing them.
+
+**Pressure.** Once estimated usage reaches 80% of the window after reserves
+(90% with at least 70% cache reuse), older tool results are shortened in
+batches. Rapid prompt growth can lower the trigger by up to 15 percentage
+points. Batches must save approximately 8,000 characters, or 16,000 with
+high cache reuse, as rewriting history can invalidate the cached prefix.
+Pi's normal compaction thresholds, reserved output and retained tail remain
+unchanged. A context manager can reduce prompt size while adding tool calls.
 
 ### Recalling what compaction dropped
 
@@ -219,6 +285,9 @@ registers two read-only tools over the pre-compaction request:
 - `recall_before_compaction` — literal or regex search, newest checkpoint first,
   filterable by role, tool name and generation, with excerpts centred on the match.
 - `recall_generations` — what is archived, so the model knows a recall is possible.
+
+Recall follows the active branch. Shared checkpoints remain searchable while retained.
+Sibling branches and unsaved drafts are excluded.
 
 Enabling it costs tokens on **every** ordinary request (a tool declaration is always
 sent), so it is a deliberate trade. In the default `"archive"` mode the source is the
@@ -295,11 +364,12 @@ Read these before deciding it is right for your setup.
 - **Cache reuse is not guaranteed.** rcompact sends a cache-friendly request; the engine
   still has to be holding the prefix. Unloads, eviction and competing requests cause
   legitimate misses, which is why `cachePolicy: defer` hands the *next* compaction back to
-  native after one measured miss, and why a provider that reports no usage is treated as
-  `unmeasured` rather than as a miss.
+  native after one measured miss on the same provider and model in that session.
+  Missing or malformed usage and cold prompts below the minimum are unmeasured.
+  Only a measured cache hit clears a miss streak.
 - **Capture covers OpenAI-compatible APIs.** Any loopback OpenAI-compatible provider
   qualifies (`localhost`, `127.0.0.1`, `::1`) — llama.cpp-style servers, vLLM, LM Studio,
-  Ollama's OpenAI endpoint. Remote and non-OpenAI APIs keep the serialized-prefix path.
+  Ollama's OpenAI endpoint. Other APIs use the serialized-prefix path. Remote Chat Completions replay also requires a capability grant and a matching cost or model policy.
 - **Some extras are engine-specific.** The reasoning-budget bound, brief-reasoning instruction,
   prefill-capacity recovery, request-capture affinity, output-headroom guard and
   restarting-engine error classification are granted per engine rather than assumed. The built-in

@@ -70,3 +70,14 @@ test("the queue is bounded and reports its state", () => {
 	const stats = describeReviews(queue);
 	assert.deepEqual(stats, { reviews: 3, pending: 2, passed: 1, rejected: 0, expired: 0, ids: ["cp-2", "cp-3", "cp-4"] });
 });
+
+test('reloaded verdicts only warn about the active checkpoint', async()=>{
+ const {activeRejectedCheckpoint}=await import('./review-queue');
+ const first={type:'compaction',id:'a'}, next={type:'compaction',id:'b'};
+ const verdict={type:'custom',id:'v',customType:'review',data:{piCheckpointId:'a',state:'expired'}};
+ assert.equal(activeRejectedCheckpoint([first,verdict],'review'),'a');
+ assert.equal(activeRejectedCheckpoint([first,verdict,next],'review'),undefined);
+ assert.equal(activeRejectedCheckpoint([first,next,verdict],'review'),undefined);
+ assert.equal(activeRejectedCheckpoint([verdict],'review'),undefined);
+ assert.equal(activeRejectedCheckpoint([first,verdict],'unrelated'),undefined);
+});

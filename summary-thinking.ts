@@ -2,7 +2,7 @@ import { hasCapability, isLoopbackHttp, type EngineModel } from "./engine-capabi
 
 /** Generation-only reasoning-limit helper for engines granted the `reasoningBudget` capability. */
 export function summaryThinkingBudget(model: EngineModel | undefined, setting: unknown, maxTokens: number): number | undefined {
-  if (!model || !hasCapability(model, "reasoningBudget")) return;
+  if (!model || model.reasoning === false || !hasCapability(model, "reasoningBudget")) return;
   if (model.api !== "openai-completions") return;
   if (!isLoopbackHttp(model)) return;
   if (!(typeof setting === "number" && Number.isSafeInteger(setting) && setting >= 0)) return;
@@ -42,7 +42,7 @@ export function briefReasoningEnabled(
 
 /** Opt in by exact model key. Keep template effort intact so oMLX can reuse the prompt. */
 export function omlxCheckpointBudget(model: EngineModel | undefined, budgets?: Record<string, number>): number | undefined {
-  if (!model?.id || !model.provider || model.api !== "openai-completions" || !isLoopbackHttp(model)) return;
+  if (!model?.id || model.reasoning === false || !model.provider || model.api !== "openai-completions" || !isLoopbackHttp(model)) return;
   const value = budgets?.[model.provider + "/" + model.id];
   if (typeof value === "number" && Number.isSafeInteger(value) && value > 0) return value;
 }

@@ -12,12 +12,43 @@ traceable, and future releases are versioned from here.
 
 ### Added
 
+- Support portable Pi tool paging, branch pins and dashboard across API formats.
+  Named engine profiles support renamed endpoints. The compatibility suite
+  switches models within one Pi session using three protocol fixtures.
+
+- Opt-in context management with paged tool results, adaptive pruning,
+  branch-aware task pins, historical excerpts, file freshness checks and a
+  context dashboard.
+
 - Configure local oMLX checkpoint thinking budgets per model with
   `betterCompaction.omlxCheckpointBudgets`. Opted-in models receive a system-level
   summary instruction with the required headings. Normal turns keep their
   existing reasoning settings.
 
 ### Fixed
+
+- Revoke stale page handles when a tool result changes or disappears. Resolve
+  automatic excerpts only from the current filtered request.
+- Rebuild injected task notes from the active branch so cleared and replaced
+  pins stop being sent to the model.
+
+- Reserve verdict space during evidence review on engines with reasoning budgets.
+
+- Resolve overlapping provider rules by specificity. Invalidate changed endpoint
+  captures and omit unsupported reasoning and tool controls. Disambiguate
+  task notes when turns share a timestamp.
+
+- Publish recall, cache outcomes and background reviews only after Pi applies a checkpoint.
+- Restrict recall to the active branch and restore failed review warnings on reload.
+
+- Keep cache miss streaks separate for each model and provider in a session.
+  Ignore malformed usage and short cold prompts when deciding whether to defer.
+- Refuse settings changes when the source file cannot be parsed. Replace backups
+  atomically, keep them private and preserve existing settings permissions.
+- Discover Pi dependencies in nested and hoisted npm layouts. Let the full
+  compatibility suite finish when invoked from the Pi command.
+- Check Sushi's native prefill and decode times alongside client time to first
+  token in live tests. Use the configured reasoning level.
 
 - Keep internal checkpoint instructions out of user turns during oMLX compaction.
   Filter known spurious handover directives from older rcompact summaries

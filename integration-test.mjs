@@ -14,7 +14,7 @@ process.env.PI_CODING_AGENT_DIR=agentDir;process.env.PI_MEMORY_DIR=path.join(tmp
 process.env.PI_MEMORY_EXIT_SUMMARY='0';process.env.PI_MEMORY_QMD_UPDATE='off';process.env.PATH='/usr/bin:/bin:/usr/sbin:/sbin';
 fs.mkdirSync(process.env.PI_MEMORY_DIR);fs.writeFileSync(path.join(process.env.PI_MEMORY_DIR,'MEMORY.md'),'# Fixture\nMemory integration sentinel: checkpoint x=3460; preserve unresolved failures.\n');
 const {createAgentSession,DefaultResourceLoader,SessionManager,SettingsManager,ModelRuntime,estimateTokens}=await import(root+'/dist/index.js');
-const config={compaction:{enabled:false,reserveTokens:4096,keepRecentTokens:256},betterCompaction:{enabled:true,report:true,thinking:'inherit',lowThinkingBudget:0,verify:'background'},retry:{enabled:false,provider:{maxRetries:0}}};
+const config={compaction:{enabled:false,reserveTokens:4096,keepRecentTokens:256},betterCompaction:{enabled:true,contextManager:true,report:true,thinking:'inherit',lowThinkingBudget:0,verify:'background'},retry:{enabled:false,provider:{maxRetries:0}}};
 fs.writeFileSync(path.join(agentDir,'settings.json'),JSON.stringify(config));
 const summary='## Goal\nFix the checkpoint.\n## Constraints & Preferences\nDo not commit.\n## Progress\nFive failures remain; no verified fix.\n## Key Decisions\nPreserve jump speed 17.\n## Next Steps\nRun node dev/run-smokes.js.\n## Critical Context\nCheckpoint x=3460; boss HP=6. SECRET_CHECKPOINT_MARKER';
 const calls=[];const reviewRequests=[];let summaryMode='valid';let reviewCalls=0;let normalPromptTokens=12000;let cachedTokens=11000;let abortArrived;let heldResponse;
@@ -71,10 +71,20 @@ try{
  manager.appendMessage({role:'assistant',content:[{type:'toolCall',id:'fixture-historical-edit',name:'edit',arguments:{path:tracked,oldText:'old',newText:'new'}}],api:'openai-completions',provider:'splash',model:modelId,usage:{input:0,output:0,cacheRead:0,cacheWrite:0,totalTokens:0,cost:{input:0,output:0,cacheRead:0,cacheWrite:0,total:0}},stopReason:'toolUse',timestamp:Date.now()});
  manager.appendMessage({role:'toolResult',toolCallId:'fixture-historical-edit',toolName:'edit',content:[{type:'text',text:'Historical edit succeeded.'}],isError:false,timestamp:Date.now()});
 
+ const historical = manager.getBranch().find(e=>e.message?.role==='assistant').message;
+ manager.appendMessage({...historical,content:[{type:'toolCall',id:'trace',name:'bash',arguments:{command:'fixture'}}]});
+ manager.appendMessage({role:'toolResult',toolCallId:'trace',toolName:'bash',content:[{type:'text',text:'a'.repeat(5000)+' SERVICE_TRACE=4421 SECRET_CHECKPOINT_MARKER '+'b'.repeat(5000)}],isError:false,timestamp:Date.now()});
  ({session}=await createAgentSession({cwd:tmp,agentDir,settingsManager:settings,resourceLoader:loader,sessionManager:manager,modelRuntime:runtime,model,thinkingLevel:'medium'}));
  const errors=[];session.subscribe(e=>{if(e.type==='extension_error')errors.push(e)});
+ await session.prompt('/rcompact pin constraint KEEP_FIXTURE');
+ await session.prompt('/rcompact dashboard');
+ assert.equal(calls.length,0);
  for(let i=0;i<4;i++)await session.prompt(`REDACT_ME. Observation ${i}: `+'Older verified observation; five unresolved failures. '.repeat(80));
  const normal=structuredClone(calls.at(-1));
+ assert.match(JSON.stringify(normal.messages),/KEEP_FIXTURE/);
+ assert.match(JSON.stringify(normal.messages),/rcompact_page key=/);
+ assert.doesNotMatch(JSON.stringify(normal.messages),/SERVICE_TRACE/);
+ assert.match(JSON.stringify(manager.getBranch()),/SERVICE_TRACE/);
  assert.ok(JSON.stringify(normal.messages).includes(tracked),'The ordinary provider input must include the historical tool record');assert.ok(normal.messages[0].content.includes('Memory integration sentinel'));assert.ok(normal.messages[0].content.includes('Future payload sentinel'));assert.ok(!JSON.stringify(normal.messages).includes('REDACT_ME'));
  const result=await session.compact('Keep verified facts, unresolved failures, and exact next test.');const compact=calls.at(-1);
  assert.equal(result.details.strategy,ID.STRATEGY);assert.deepEqual(result.details.verification,{status:'detached',passes:0,revisions:0});assert.ok(result.details.modifiedFiles.includes(tracked),'First checkpoint must track the historical edit');assert.deepEqual(compact.messages.slice(0,-1),normal.messages,'Every final normal message must be the exact summary prefix');
@@ -98,7 +108,10 @@ try{
  }
  assert.equal(compact.messages.at(-1).role,'system');assert.equal(compact.fixture_extension_setting,'supported');assert.ok(compact.tools.some(t=>t.function.name==='fixture_future_tool'));assert.equal(compact.tool_choice,'none');assert.deepEqual(compact.tools,normal.tools,'Final tool schemas must survive verbatim');assert.ok(!JSON.stringify(compact.messages).includes('REDACT_ME'));
  assert.equal(errors.length,0,JSON.stringify(errors));assert.ok(JSON.stringify(manager.buildSessionProjection().messages).includes('Observation 3'));
- await session.prompt('After compaction, five failures remain; preserve checkpoint x=3460. '+'Follow-up observation. '.repeat(80));const normal2=structuredClone(calls.at(-1));
+ await session.prompt('Recall earlier SERVICE_TRACE. After compaction, five failures remain; preserve checkpoint x=3460. '+'Follow-up observation. '.repeat(80));const normal2=structuredClone(calls.at(-1));
+ assert.match(JSON.stringify(normal2.messages),/SERVICE_TRACE=4421/);
+ assert.match(JSON.stringify(normal2.messages),/KEEP_FIXTURE/);
+ assert.doesNotMatch(JSON.stringify(normal2.messages),/SECRET_CHECKPOINT_MARKER/);
  const repeated=await session.compact();assert.equal(repeated.details.strategy,ID.STRATEGY);assert.ok(repeated.details.modifiedFiles.includes(tracked),'Own previous checkpoint file metadata must survive repeated compaction');assert.deepEqual(calls.at(-1).messages.slice(0,-1),normal2.messages);assert.ok(!JSON.stringify(normal2.messages).includes('SECRET_CHECKPOINT_MARKER'));assert.ok(!JSON.stringify(calls.at(-1).messages.slice(0,-1)).includes('SECRET_CHECKPOINT_MARKER'),'Previously redacted checkpoint must not be reintroduced into review evidence');
  // A future extension may remove a whole checkpoint, not merely redact words.
  process.env.PI_TEST_PRUNE_CHECKPOINT='1';
@@ -155,6 +168,7 @@ try{
  }
  assert.equal(manager.getEntries().filter(e=>e.customType===ID.REVIEW_ENTRY).length,reviewEntriesBefore+4);
  const flaggedAsk=structuredClone(calls.at(-1));
+ await session.reload(); // rejection must come from the active branch after reload
  await session.prompt('Prepare the next checkpoint. '+'Current verified observations. '.repeat(80));
 
  assert.ok(JSON.stringify(calls.at(-1).messages).includes('failed or expired evidence review'),'The next ordinary model turn must see the durable rejection warning');
@@ -313,10 +327,29 @@ try{
  // Enough turns that the evidence falls inside the replaced prefix: compaction
  // keeps a recent tail, and recall is only for what the checkpoint removed.
  for(let turn=0;turn<4;turn++) await session.prompt('Filler '+turn+'. '+'Inspection unchanged. '.repeat(60));
+ // Simulate a host save failure after the extension has generated a valid draft.
+ const beforeSave=manager.appendCompaction;
+ const entriesAtSave=JSON.stringify(manager.getEntries());
+ const beforeReview=reviewRequests.length;
+ fs.writeFileSync(path.join(agentDir,'settings.json'),JSON.stringify({...recallOn,betterCompaction:{...recallOn.betterCompaction,verify:'background'}}));
+ await settings.reload();
+ manager.appendCompaction=()=>{throw new Error('fixture checkpoint save failure')};
+ const previousCached=cachedTokens;
+ try {
+  cachedTokens=0;
+  await assert.rejects(()=>session.compact(),/fixture checkpoint save failure/);
+ } finally {
+  manager.appendCompaction=beforeSave;cachedTokens=previousCached;
+  fs.writeFileSync(path.join(agentDir,'settings.json'),JSON.stringify(recallOn));await settings.reload();
+ }
+ assert.equal(JSON.stringify(manager.getEntries()),entriesAtSave);
+ await session.prompt('Retry after failed save. '+'Inspection unchanged. '.repeat(60));
+ assert.equal(reviewRequests.length,beforeReview,'An unsaved draft must never trigger an evidence review');
  const plantRequest=structuredClone(calls.at(-1));
  const recallCompaction=await session.compact();
  assert.deepEqual(structuredClone(calls.at(-1)).messages.slice(0,-1),plantRequest.messages,'Declaring the recall tools must not break the byte-exact captured prefix');
  assert.equal(recallCompaction.details?.strategy,ID.STRATEGY);
+ assert.equal(recallCompaction.details?.recall?.generation,1,'Failed saves must not publish or evict recall generations');
  assert.ok((recallCompaction.details?.recall?.messages??0)>0,'compaction must report what it archived');
  const recallExt=loader.getExtensions().extensions.map(e=>e).find(e=>e.tools?.has?.('recall_before_compaction'));
  const recallTool=recallExt?.tools?.get('recall_before_compaction')?.definition;
@@ -331,6 +364,13 @@ try{
  const generationsTool=recallExt?.tools?.get('recall_generations')?.definition;
  const listed=await generationsTool.execute('recall-call-2',{},undefined,undefined,undefined);
  assert.match(listed.content[0].text,/archived messages/);
+ const otherBranch={cwd:tmp,sessionManager:{getBranch:()=>[],getEntry:id=>manager.getEntry(id)}};
+ const excluded=await recallTool.execute('sibling',{pattern:'ARCHIVED EVIDENCE'},undefined,undefined,otherBranch);
+ assert.equal(excluded.details.hits,0,'A sibling branch must not see archived messages');
+ const otherList=await generationsTool.execute('sibling-list',{},undefined,undefined,otherBranch);
+ assert.equal(otherList.details.generations,0,'A sibling branch must not see archive metadata');
+ const restoredHits=await recallTool.execute('return',{pattern:'ARCHIVED EVIDENCE'},undefined,undefined,{cwd:tmp,sessionManager:manager});
+ assert.ok(restoredHits.details.hits>0,'Returning to a branch must restore access');
  const badPattern=await recallTool.execute('recall-call-3',{pattern:'([unclosed',isRegex:true},undefined,undefined,undefined);
  assert.match(badPattern.content[0].text,/Invalid regular expression/);
  assert.equal(badPattern.details.result,'invalid-pattern');
@@ -370,6 +410,32 @@ try{
  await session.reload();
  await session.prompt('Recall off again. '+'Unchanged inspection. '.repeat(60));
  assert.ok(!JSON.stringify(structuredClone(calls.at(-1)).tools).includes('recall_before_compaction'),'recall off must not declare the tools after a reload');
+ // Replay a near-full session through the SDK with a measured high usage record.
+ for(let i=0;i<9;i++){
+  const name=i===0?'read':'bash',id='pressure'+i;
+  manager.appendMessage({...historical,usage:{...historical.usage,input:118000,totalTokens:118000},content:[{type:'toolCall',id,name,arguments:name==='read'?{path:'test.ts'}:{command:'fixture'}}]});
+  manager.appendMessage({role:'toolResult',toolCallId:id,toolName:name,content:[{type:'text',text:'a'.repeat(2500)+'PRESSURE_'+i+'b'.repeat(2500)}],isError:false,timestamp:Date.now()});
+ }
+ await session.prompt('Measure pressure.');
+ const pressure=calls.at(-1).messages.filter(m=>m.role==='tool'&&m.tool_call_id?.startsWith('pressure'));
+ assert.equal(pressure.length,9);
+ assert.match(pressure[0].content,/rcompact_page key=/);
+ assert.match(pressure.at(-1).content,/PRESSURE_8/);
+ const page=loader.getExtensions().extensions.find(e=>e.tools?.has?.('rcompact_page')).tools.get('rcompact_page').definition;
+ const handle=pressure[0].content.match(/key=(\w+)/)[1];
+ const pageCtx={cwd:tmp,model,sessionManager:manager};
+ const fetchPage=async()=> (await page.execute('get',{key:handle,find:'PRESSURE_0'},undefined,undefined,pageCtx)).content[0].text;
+ assert.match(await fetchPage(),/PRESSURE_0/);
+ manager.appendMessage({...historical,content:[{type:'toolCall',id:'updated',name:'write',arguments:{path:'test.ts',content:'new'}}]});
+ manager.appendMessage({role:'toolResult',toolCallId:'updated',toolName:'write',content:[{type:'text',text:'Updated successfully'}],isError:false,timestamp:Date.now()});
+ assert.match(await fetchPage(),/Superseded/);
+ await session.prompt('Check freshness.');
+ assert.match(JSON.stringify(calls.at(-1).messages),/prior reads of this file are now outdated/);
+ await session.prompt('/rcompact pin correction NEW_CONSTRAINT');
+ await session.reload();
+ await session.prompt('Check persistent pins.');
+ assert.match(JSON.stringify(calls.at(-1).messages),/NEW_CONSTRAINT/);
+ assert.match(JSON.stringify(calls.at(-1).messages),/KEEP_FIXTURE/);
  const telemetry=fs.readdirSync(telemetryDir).filter(f=>f.endsWith('.json')).map(f=>JSON.parse(fs.readFileSync(path.join(telemetryDir,f))));
  assert.ok(telemetry.some(e=>e.status==='completed'&&e.strategy===ID.STRATEGY&&e.reviewScheduled===true),'Applied background checkpoints schedule a review; later verdict updates the same record');
  assert.ok(telemetry.some(e=>e.verificationPasses===1&&e.reviewDetached===true&&e.revisions===0),'Detached verdicts update the same telemetry record');

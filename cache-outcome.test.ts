@@ -88,3 +88,24 @@ test("deferral state is consumed only on the captured path and survives unmeasur
 	assert.equal(state.deferredFor, 0);
 	assert.equal(state.misses, 1);
 });
+
+test("empty or undersized cold requests cannot erase a measured miss streak", () => {
+ const streak = { misses: 2, deferredFor: 0 };
+ for (const usage of [{input:0,cacheRead:0},{input:25,cacheRead:0},{input:3000,cacheRead:0,cacheWrite:-1},{input:4000.5,cacheRead:0},{input:Number.MAX_SAFE_INTEGER,cacheRead:1}]) {
+  const outcome = measureCacheOutcome(usage);
+  assert.equal(outcome.measured, false);
+  assert.deepEqual(recordCacheOutcome(streak,outcome),streak);
+ }
+ assert.equal(measureCacheOutcome({input:0,cacheRead:0},0).missed,false);
+ assert.equal(measureCacheOutcome({input:15,cacheRead:1}).measured,true);
+});
+
+test('cache deferrals stay with their session, provider and model', async () => {
+ const {cacheStateKey} = await import('./cache-outcome');
+ const model = {provider:'sushi',id:'nano'};
+ const states = new Map([[cacheStateKey('one',model),{misses:1,deferredFor:1}]]);
+ for(const key of [cacheStateKey('two',model),cacheStateKey('one',{...model,id:'other'}),cacheStateKey('one',{...model,provider:'other'})]){
+  assert.equal(selectCachePath('defer-after-miss',states.get(key),true).native,false);
+ }
+ assert.equal(selectCachePath('defer-after-miss',states.get(cacheStateKey('one',model)),true).native,true);
+});
