@@ -228,8 +228,10 @@ a full request. The
 `rcompact_page` declaration adds some input tokens even on short turns.
 Disable the setting and reload to remove it.
 
-- `/rcompact dashboard` shows the last request's estimated context, previous
-  cache fraction, soft trigger, tool text omitted and branch checkpoint count.
+- `/rcompact dashboard` shows current headroom before the selected model's
+  reserve when Pi reports usage. It also shows the last request's soft trigger,
+  previous cache fraction, omitted tool text, page capacity, repeated results,
+  results left intact for lack of space and branch checkpoint count.
   Omitted tokens are a rough character-based estimate. Pi's actual usage can
   differ, especially with images and code.
 - `/rcompact ledger` also shows the latest checkpoint's goal, constraints,
@@ -254,7 +256,13 @@ branch pins.
 **Tool output.** Large successful text results from read (16,000 characters),
 bash, grep, find and ls (8,000) retain their beginning and end. Pi's transcript
 is unchanged. A model can call `rcompact_page` with the displayed key and an
-optional literal `find` or zero-based `offset` to read a 4,000-character page.
+optional literal `find` or zero-based `offset` to read a page of up to 4,000
+UTF-16 code units. Follow the returned next offset to continue safely across
+emoji. An exact repeat gets a shorter excerpt with its own revocable key.
+Captured results with identical text share storage. Newest fitting live pages
+take priority over archived results. If a current result cannot fit, it stays
+intact. Oversized reads superseded by successful edits show a warning and
+short excerpts instead of an unusable page key.
 In captured mode the store uses provider-filtered text, holds up to 16 MiB of UTF-8 output in
 memory and resets on reload, session or model change. Removing or changing a result in the filtered request revokes its old key.
 When Pi confirms compaction, previously filtered results before its retained

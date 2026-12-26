@@ -70,7 +70,7 @@ try{
    pi.on("before_provider_request",event=>{
      const payload=event.payload;
      if(!Array.isArray(payload.messages) || !JSON.stringify(payload).includes("FILTER_CURRENT_RESULT")) return;
-     return {...payload,messages:payload.messages.map(m=>m.role==="tool" && m.tool_call_id==="call_0"?{...m,content:"[filtered]"}:m)};
+     return {...payload,messages:payload.messages.map(m=>m.role==="tool" && m.tool_call_id.startsWith("call_0")?{...m,content:"[filtered]"}:m)};
    });
  }`);
  const loader=new DefaultResourceLoader({cwd,agentDir,settingsManager,additionalExtensionPaths:[process.env.COMPACTION_SOURCE??path.join(import.meta.dirname,'compaction.ts'),filter],noSkills:true,noThemes:true,noContextFiles:true,noPromptTemplates:true});
@@ -90,14 +90,19 @@ try{
   const callId='call_'+calls.length;
   const assistant={role:'assistant',api,model:id,provider,usage:{input:200,output:10,cacheRead:0,cacheWrite:0,totalTokens:210,cost:{input:0,output:0,cacheRead:0,cacheWrite:0,total:0}},stopReason:'toolUse',timestamp:Date.now()};
   manager.appendMessage({role:'user',content:'Read the fixture '+tag,timestamp:7});
-  manager.appendMessage({...assistant,content:[{type:'toolCall',id:callId,name:'bash',arguments:{command:'echo test'}}]});
-  manager.appendMessage({role:'toolResult',toolCallId:callId,toolName:'bash',content:[{type:'text',text:'a'.repeat(4500)+'UNIQUE_'+tag+'b'.repeat(4500)}],isError:false,timestamp:Date.now()});
+  for(const toolId of [callId,callId+'dup']){
+   manager.appendMessage({...assistant,content:[{type:'toolCall',id:toolId,name:'bash',arguments:{command:'echo test'}}]});
+   manager.appendMessage({role:'toolResult',toolCallId:toolId,toolName:'bash',content:[{type:'text',text:'a'.repeat(4500)+'UNIQUE_'+tag+'b'.repeat(4500)}],isError:false,timestamp:Date.now()});
+  }
   await session.prompt('Inspect the result. '+'Observation. '.repeat(120));
   assert.deepEqual(errors,[]);
   const request=JSON.stringify(calls.at(-1));
   assert.match(request,/rcompact_page key=/,tag);
   assert.ok(!request.includes('UNIQUE_'+tag),tag);
-  const key=request.match(/rcompact_page key=(\w+)/)[1];
+  const keys=[...request.matchAll(/rcompact_page key=(\w+)/g)].map(m=>m[1]);
+  assert.match(request,/repeat, excerpt/);
+  assert.ok(keys.length>=2 && keys.at(-1)!==keys.at(-2));
+  const key=keys.at(-2);
   const page=loader.getExtensions().extensions.find(e=>e.tools.has('rcompact_page')).tools.get('rcompact_page').definition;
   const args={key,find:'UNIQUE_'+tag};
   const result=await page.execute('test',args,undefined,undefined,{cwd,model,sessionManager:manager});
