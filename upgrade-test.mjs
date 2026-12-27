@@ -5,7 +5,7 @@ import path from 'node:path';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {spawnSync} from 'node:child_process';
-import {findPiRoot} from './pi-root.mjs';
+import {findPiRoot, piDependency} from './pi-root.mjs';
 const here=path.dirname(new URL(import.meta.url).pathname);
 const root=findPiRoot();
 const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'rcompact-pi-update-'));
@@ -38,7 +38,18 @@ try {
  fs.mkdirSync(replaced,{recursive:true});
  fs.copyFileSync(path.join(root,'package.json'),path.join(replaced,'package.json'));
  fs.cpSync(path.join(root,'dist'),path.join(replaced,'dist'),{recursive:true});
- fs.symlinkSync(path.join(root,'node_modules'),path.join(replaced,'node_modules'),'dir');
+ // Global installs may hoist pi-ai and pi-agent-core alongside the CLI.
+ // Keep nested dependencies in place and recreate only the missing direct
+ // dependencies under the synthetic prefix, never writing to the real tree.
+ const nested=path.join(root,'node_modules');
+ if(fs.existsSync(nested)) fs.symlinkSync(nested,path.join(replaced,'node_modules'),'dir');
+ const manifest=JSON.parse(fs.readFileSync(path.join(root,'package.json'),'utf8'));
+ for(const name of Object.keys(manifest.dependencies??{})){
+  if(fs.existsSync(path.join(nested,name,'package.json')) || Object.hasOwn(manifest.optionalDependencies??{},name)) continue;
+  const target=path.join(tmp,'node-reinstalled/lib/node_modules',name);
+  fs.mkdirSync(path.dirname(target),{recursive:true});
+  fs.symlinkSync(fs.realpathSync(piDependency(root,name)),target,'dir');
+ }
  run(replaced);
  assert.deepEqual(files.map(hash),before,'Runtime replacement must preserve external extension files');
  console.log('PASS: external auto-discovery loader works before/after Pi runtime reinstall at a different path; full SDK integration succeeds; extension files unchanged. Same released Pi version; no production writes.');
