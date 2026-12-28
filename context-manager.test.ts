@@ -51,11 +51,11 @@ test("failure, multimodal, unsupported and tool-disabled paths preserve the orig
 	assert.equal(f.state.project({messages:f.messages},f.ctx,1000).messages,f.messages);
 });
 
-test("bounded store evicts old output and rejects access from another model",()=>{
+test("bounded store never sends a dead key and rejects access from another model",()=>{
 	const f=fixture(25000);
 	f.add("read",big);f.add("read",big+"2");
 	const out=f.run();
-	assert.match(f.state.page(f.ctx,key(out[1])),/Unavailable/);
+	assert.equal(out[1],f.messages[1]);
 	assert.match(f.state.page(f.ctx,key(out[3])),/Historical/);
 	f.ctx.model.id="other";
 	assert.match(f.state.page(f.ctx,key(out[3])),/Unavailable/);
@@ -221,4 +221,74 @@ test("only confirmed, filtered history survives compaction on the same branch",(
  f.branch.splice(-2,1);
  assert.match(f.state.page(f.ctx,kept),/Unavailable/);
  assert.equal(view(),m.content);
+});
+
+test("identical output shares storage but stays independently revocable",()=>{
+ const f=fixture(Buffer.byteLength(big));
+ f.add("bash",big);f.add("bash",big);
+ const out=f.run(), a=key(out[1]), b=key(out[3]);
+ assert.notEqual(a,b);
+ assert.ok(out[3].content.length<800);
+ assert.match(out[3].content,/repeat/);
+ for(const k of [a,b])assert.match(f.state.page(f.ctx,k,0,"NEEDLE"),/357/);
+ assert.deepEqual(f.run(),out);
+ f.messages[1].content="[filtered]";
+ const updated=f.run();
+ assert.match(f.state.page(f.ctx,a),/Unavailable/);
+ assert.equal(key(updated[3]),b);
+ assert.doesNotMatch(updated[3].content,/repeat/);
+ assert.match(f.state.page(f.ctx,b,0,"NEEDLE"),/357/);
+});
+
+test("the newest fitting pages win without dropping smaller older pages",()=>{
+ const f=fixture(19000);
+ for(const n of [8500,16000,9000])f.add("bash",String(n)[0].repeat(n));
+ const out=f.run();
+ assert.equal(out[3],f.messages[3]);
+ for(const i of [1,5])assert.match(f.state.page(f.ctx,key(out[i])),/Historical/);
+ assert.match(f.state.dashboard(f.branch),/1 left intact/);
+ assert.match(f.state.dashboard(f.branch),/79,900 tokens before reserve/);
+ f.state.project({messages:[]},f.ctx,20000);
+ assert.doesNotMatch(f.state.dashboard(f.branch),/79,900/);
+});
+
+test("page boundaries preserve Unicode and supply an exact continuation",()=>{
+ const f=fixture();
+ const text="a".repeat(3999)+"🎄"+"z".repeat(9000);
+ f.add("bash",text);
+ const row=f.run()[1], handle=key(row);
+ assert.equal(JSON.stringify(row).includes("\\ud83c"),false);
+ const first=f.state.page(f.ctx,handle);
+ assert.match(first,/next offset=3999/);
+ const second=f.state.page(f.ctx,handle,3999);
+ assert.equal(first.split("\n")[1]+second.split("\n")[1],text.slice(0,7999));
+ assert.match(f.state.page(f.ctx,handle,4000),/🎄/);
+ assert.match(f.state.page(f.ctx,handle,0,"x".repeat(257)),/Invalid/);
+});
+
+test("dashboard reads live headroom with a model-specific reserve and no inference", async()=>{
+ const {registerManager}=await import("./context-manager");
+ const f=fixture();
+ const manager=registerManager({on(){},registerTool(){}},()=>({
+  compaction:{reserveTokens:20000,modelOverrides:{"local/nano":{reserveTokens:12000}}},
+  betterCompaction:{contextManager:true}
+ }));
+ let report="";
+ const ctx={...f.ctx,model:{...f.ctx.model,baseUrl:"http://localhost:8000"},ui:{notify(s:string){report=s;}}};
+ manager.command("dashboard",ctx);
+ assert.match(report,/87,900 before reserve/);
+ f.high();manager.command("dashboard",ctx);
+ assert.match(report,/13,000 before reserve/);
+});
+
+test("superseded excerpts do not displace current evidence or advertise obsolete pages",()=>{
+ const f=fixture(21000);
+ f.add("read",big);
+ f.add("write","done");
+ f.add("read",big.replace("357","991"));
+ const out=f.run();
+ assert.match(out[1].content,/superseded read/);
+ assert.doesNotMatch(out[1].content,/key=/);
+ assert.match(f.state.page(f.ctx,key(out[5]),0,"NEEDLE"),/991/);
+ assert.equal(f.messages[1].content,big);
 });

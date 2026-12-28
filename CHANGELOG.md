@@ -12,6 +12,10 @@ traceable, and future releases are versioned from here.
 
 ### Added
 
+- Show live headroom, page usage, repeated output and capacity fallbacks in
+  the dashboard. Share identical text across independently revocable pages.
+- Return Unicode-safe continuation offsets for captured and portable pages.
+
 - Support portable Pi tool paging, branch pins and dashboard across API formats.
   Named engine profiles support renamed endpoints. The compatibility suite
   switches models within one Pi session using three protocol fixtures.
@@ -26,6 +30,9 @@ traceable, and future releases are versioned from here.
   existing reasoning settings.
 
 ### Fixed
+
+- Plan page capacity before sending excerpts so later results cannot evict
+  an earlier handle in the same request. Label superseded large reads.
 
 - Revoke stale page handles when a tool result changes or disappears. Resolve
   automatic excerpts only from the current filtered request.
