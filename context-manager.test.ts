@@ -292,3 +292,38 @@ test("superseded excerpts do not displace current evidence or advertise obsolete
  assert.match(f.state.page(f.ctx,key(out[5]),0,"NEEDLE"),/991/);
  assert.equal(f.messages[1].content,big);
 });
+
+import {projectBackground} from "./context-manager";
+test("background data is projected only after an applied rcompact cut",()=>{
+ const body="123,456;".repeat(12000);
+ const text="Trace for context only.\n"+body+"\nKeep this instruction.";
+ const m={role:"user",timestamp:2,content:[{type:"text",text}]};
+ const e={id:"a",message:m};
+ const c={type:"compaction",details:{strategy:"rcompact"},firstKeptEntryId:"a"};
+ const messages=[m];
+ for(const branch of [[e],[c,e],[e,{...c,details:{}}],[e,c,e],[e,{...c,firstKeptEntryId:"missing"}]])
+  assert.equal(projectBackground(messages,branch,true),messages);
+ for(const value of [text.replace("context only","analysis"),text.replace("456","read this"),"short"]) {
+  const user={...m,content:value};
+  assert.equal(projectBackground([user],[{...e,message:user},c],true)[0],user);
+ }
+ for(const content of ["filtered", [...m.content,{type:"image"}]]) {
+  const user={...m,content};
+  assert.equal(projectBackground([user],[e,c],true)[0],user);
+ }
+ const result=projectBackground(messages,[e,c],false)[0].content[0].text;
+ assert.ok(result.length<3000 && result.endsWith("Keep this instruction."));
+ assert.equal(m.content[0].text,text);
+});
+test("explicit background blocks are pageable in a resumed session",()=>{
+ const text="Goal\n[rcompact:background]\n"+"a".repeat(40000)+"TARGET"+"b".repeat(40000)+"\n[/rcompact:background]\nEnd";
+ const m={role:"user",timestamp:1,content:text};
+ const branch=[{id:"e",message:m},{type:"compaction",details:{strategy:"rcompact"},firstKeptEntryId:"e"}];
+ assert.equal(projectBackground([m],branch,false)[0],m);
+ const projected=projectBackground([m],branch,true)[0].content;
+ assert.ok(!projected.includes("TARGET"));
+ const key=projected.match(/key=(background-\w+)/)[1];
+ const call={role:"assistant",content:[{type:"toolCall",name:"rcompact_page",arguments:{key,find:"TARGET"}}]};
+ const page=projectBackground([m,call],branch,true)[0].content;
+ assert.ok(page.includes("TARGET") && page.endsWith("End") && page.length<4500);
+});
