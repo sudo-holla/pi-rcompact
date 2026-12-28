@@ -228,6 +228,16 @@ a full request. The
 `rcompact_page` declaration adds some input tokens even on short turns.
 Disable the setting and reload to remove it.
 
+After an rcompact checkpoint, the context manager can shorten retained
+background data of at least 65,536 characters. For large pasted logs put
+`[rcompact:background]` and `[/rcompact:background]` on separate lines around
+the data. Keep instructions outside. With `rcompact_page` available, the
+model can request a window by literal search or character offset. The
+original stays in the session. A contiguous numeric trace directly below
+a line ending in “context only.” can also be shortened without the paging
+tool. This affects subsequent requests only. The first request still needs
+room for the full input.
+
 - `/rcompact dashboard` shows current headroom before the selected model's
   reserve when Pi reports usage. It also shows the last request's soft trigger,
   previous cache fraction, omitted tool text, page capacity, repeated results,

@@ -119,7 +119,8 @@ export class ContextManager {
 
 	page(ctx: any, key: string, offset = 0, find = "") {
 		this.bind(ctx);
-		const item = this.store.get(key);
+  if (typeof key==="string" && key.startsWith("background-")) return "Check the matching background excerpt in the user message above. If absent, this key is unavailable.";
+  const item = this.store.get(key);
 		const branch = ctx.sessionManager.getBranch();
 		if (!item || (item.checkpoint && !branch.some((e:Entry)=>e.id===item.checkpoint)) || !branch.some((e: Entry) => e.id === item.entry)) return "Unavailable on this branch. Read the source again.";
 		if (changedAfter(branch,item,ctx.cwd)) return "Superseded by a successful edit or write. Read the current file.";
@@ -446,7 +447,7 @@ export function registerManager(pi:any, config:(cwd:string)=>any) {
 	if (boot) {
 		pi.registerTool({
 			name:"rcompact_page",label:"Read archived output",
-			description:"Read omitted tool output by key. Supply a literal find string or a zero-based character offset. Returns up to 4000 characters. Continue with the next offset shown in the result.",
+			description:"Read omitted tool output or background data by key. Supply a literal find string or a zero-based character offset. Returns up to 4000 characters. Continue with the next offset shown in the result.",
 			parameters:{type:"object",properties:{key:{type:"string"},offset:{type:"integer",minimum:0},find:{type:"string",maxLength:256}},required:["key"],additionalProperties:false},
 			async execute(_id:string,p:any,_signal:any,_update:any,ctx:any) {
 				const text = active(ctx) ? state.page(ctx,p.key,p.offset,p.find) : "Context manager disabled.";
@@ -457,7 +458,8 @@ export function registerManager(pi:any, config:(cwd:string)=>any) {
 	return {
 		context:(messages:any[],ctx:any)=>{
 			if (!active(ctx)) { state.reset(); return; }
-			const view = state.context(messages,ctx);
+			const projected = projectBackground(messages,ctx.sessionManager.getBranch(),pi.getActiveTools?.().includes("rcompact_page")===true);
+   const view = state.context(projected,ctx) ?? (projected===messages ? undefined : {messages:projected});
 			if (supportsRequestCapture(ctx.model)) return view;
 			return {messages:state.portable(view?.messages ?? messages,ctx,reserve(ctx),pi.getActiveTools?.().includes("rcompact_page") === true)};
 		},
@@ -489,4 +491,59 @@ export function registerManager(pi:any, config:(cwd:string)=>any) {
 			return true;
 		},
 	};
+}
+
+// Excerpt only background data already seen in full before an applied checkpoint.
+// Work on the visible copy, never rehydrate content from the journal.
+export function projectBackground(messages:any[], branch:any[], canPage:boolean) {
+ let end = branch.length-1;
+ while(end>=0 && branch[end].type!=="compaction") end--;
+ const checkpoint = branch[end];
+ if (checkpoint?.details?.strategy !== "rcompact" || !checkpoint.firstKeptEntryId) return messages;
+ const start = branch.findIndex(e=>e.id===checkpoint.firstKeptEntryId);
+ if (start<0 || start>=end) return messages;
+ const textOf = (m:any) => typeof m.content==="string" ? m.content :
+  Array.isArray(m.content) && m.content.length===1 && m.content[0]?.type==="text" ? m.content[0].text : undefined;
+ let changed=false;
+ const result=messages.map(m=>{
+  if(m.role!=="user" || !Number.isFinite(m.timestamp)) return m;
+  const text=textOf(m);
+  if(typeof text!=="string" || text.length<65536) return m;
+  const matches=branch.filter(e=>e.message?.role==="user" && e.message.timestamp===m.timestamp);
+  const entry=matches[0];
+  if(matches.length!==1 || textOf(entry.message)!==text || branch.indexOf(entry)<start || branch.indexOf(entry)>=end) return m;
+  const lines=text.split("\n");
+  const open=lines.indexOf("[rcompact:background]");
+  const close=lines.indexOf("[/rcompact:background]");
+  let a:number,b:number;
+  if(open>=0 && canPage && close>open && open===lines.lastIndexOf(lines[open]) && close===lines.lastIndexOf(lines[close])) {
+   a=open+1; b=close;
+  } else {
+   // Only contiguous numeric data explicitly labelled as context only.
+   a=lines.findIndex((line:string)=>/\bcontext only[.:]?[ \t]*$/i.test(line))+1;
+   if(!a || open>=0 || close>=0) return m;
+   b=a;
+   while(b<lines.length && /^[0-9,; \t.\-]+$/.test(lines[b]) && /[0-9]/.test(lines[b])) b++;
+  }
+  const body=lines.slice(a,b).join("\n");
+  if(body.length<65536) return m;
+  const key="background-"+digest(entry.id+"|"+body);
+  let excerpt=body.slice(0,boundaryAt(body,1024))+"\n…\n"+body.slice(boundaryAt(body,body.length-1024));
+  if(canPage) for(const msg of messages) {
+   if(msg.role!=="assistant" || !Array.isArray(msg.content)) continue;
+   for(const call of msg.content) {
+    const p=call.arguments;
+    if(call.type!=="toolCall" || call.name!=="rcompact_page" || p?.key!==key) continue;
+    const offset=p.offset ?? 0, find=p.find ?? "";
+    if(Number.isSafeInteger(offset) && offset>=0 && typeof find==="string" && find.length<=256)
+     excerpt=pageWindow(body,offset,find).replace(/^Historical tool output/,"Background data");
+   }
+  }
+  const hint=canPage ? " Use rcompact_page key="+key+" with offset or find." : " Original retained in session.";
+  const replacement="[rcompact: excerpt of "+body.length+" background characters."+hint+"]\n"+excerpt;
+  changed=true;
+  const next=[...lines.slice(0,a),replacement,...lines.slice(b)].join("\n");
+  return {...m,content:typeof m.content==="string"?next:[{...m.content[0],text:next}]};
+ });
+ return changed ? result : messages;
 }

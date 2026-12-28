@@ -12,6 +12,10 @@ traceable, and future releases are versioned from here.
 
 ### Added
 
+- After a checkpoint, excerpt large marked background blocks and numeric
+  traces labelled as context only. Keep the original message in the session
+  and support paging through the excerpt with `rcompact_page`.
+
 - Show live headroom, page usage, repeated output and capacity fallbacks in
   the dashboard. Share identical text across independently revocable pages.
 - Return Unicode-safe continuation offsets for captured and portable pages.
