@@ -54,6 +54,53 @@ export function pressure(window: number, reserve: number, tokens: number, growth
 	return { threshold, high: tokens >= threshold };
 }
 
+const researchTools = new Set(["web_search","batch_web_fetch","web_fetch","get_search_content"]);
+
+// Preserve source locations and adjacent passages in the original tool role.
+// If the source index would cost as much as the archive, keep the full result.
+function researchExcerpt(text:string, marker:string, repeat:boolean) {
+	const edge = repeat ? 240 : 1100;
+	const head = boundaryAt(text,edge);
+	const tail = boundaryAt(text,text.length-edge);
+	// Index actual source headers, not every navigation, image or tracking
+	// link on a page. Never synthesize a URL from private tool arguments.
+	const links = new Set<string>();
+	let index = "";
+	const headers = /^(?:> URL: |Source: |#{1,3} |https?:\/\/)[^\n]*/gmu;
+	for (const match of text.matchAll(headers)) {
+		const line=match[0], start=match.index!;
+		const url=line.match(/https?:\/\/[^\s<>"`]+/u)?.[0];
+		if (!url || links.has(url)) continue;
+		links.add(url);
+		if (start+line.length<=head || start>=tail) continue;
+		const compact=repeat || line.startsWith("Source: ");
+		const end = boundaryAt(text,Math.min(text.length,start+line.length+220));
+		index += compact ? "\n"+(line.startsWith("Source: ") && line.endsWith(")") && url.endsWith(")") ? url.slice(0,-1) : url) : "\n… "+text.slice(start,end);
+		if (index.length > text.length/2) return text;
+	}
+	// Among repetitive rows, keep short distinct lines and corrections.
+	// Use only the original tool text so the prefix is stable across queries.
+	if (!repeat && text.length <= 300000) {
+		const rows = text.slice(head,tail).split("\n").slice(1,-1);
+		const shape = (line:string) => line.replace(/[0-9]+/g,"#");
+		const counts = new Map<string,number>();
+		for (const row of rows) {
+			const key=shape(row);
+			counts.set(key,(counts.get(key) ?? 0)+1);
+		}
+		let extra="";
+		for (const row of rows) {
+			if (row.length<12 || row.length>300 || counts.get(shape(row))!==1 ||
+				index.includes(row) || row.includes("://")) continue;
+			if (extra.length + row.length > 1100) break;
+			extra += "\n… "+row;
+		}
+		index += extra;
+	}
+	const result = text.slice(0,head)+marker+index+"\n…\n"+text.slice(tail);
+	return result.length+512 < text.length ? result : text;
+}
+
 function toolEntries(branch: Entry[]) {
 	const entries = new Map<string, Entry | undefined>();
 	for (const e of branch) {
@@ -113,7 +160,7 @@ export class ContextManager {
 		if (cut < 0) return;
 		const archived = new Set(branch.slice(0,cut).map((e:Entry)=>e.id));
 		for (const item of this.store.values()) {
-			if (!item.portable && !item.checkpoint && archived.has(item.entry)) item.checkpoint = applied.id;
+			if (!researchTools.has(item.tool) && !item.portable && !item.checkpoint && archived.has(item.entry)) item.checkpoint = applied.id;
 		}
 	}
 
@@ -158,6 +205,28 @@ export class ContextManager {
 		let chars = 0;
 		const paths = new Set<string>();
 		const lastWrite = new Map<string,number>();
+		// Keep the first copy of each distinct current result in full. Never
+		// rewrite a previous excerpt just because another copy arrived.
+		const historical = new Set<string>();
+		let pastUser = false;
+		for (let i=branch.length-1;i>=0;i--) {
+			const e = branch[i];
+			if (e.message?.role === "user") pastUser = true;
+			if (pastUser && e.message?.role === "toolResult") historical.add(e.id);
+		}
+		// Avoid invalidating a warm prefix for small histories. At roughly
+		// four characters/token this is a quarter of usable context. Count
+		// provider-visible history only; current results cannot flip the gate.
+		const historyChars = messages.reduce((sum:number,m:any) => {
+			if (m.role!=="tool" || typeof m.content!=="string") return sum;
+			const e=entries.get(m.tool_call_id);
+			return e && historical.has(e.id) && researchTools.has(e.message.toolName) && !e.message.isError ?
+				sum+m.content.length : sum;
+		},0);
+		const archiveResearch = historyChars >= Math.max(1,ctx.model.contextWindow-reserve);
+		const currentResearch = new Set<string>();
+		const duplicates = new Set<string>();
+		const fullCopies = new Set<number>();
 		for (const [index,m] of messages.entries()) {
 			if (typeof m.content === "string") chars += m.content.length;
 			if (m.role === "assistant") for (const c of m.tool_calls ?? []) calls.set(c.id,c.function);
@@ -178,10 +247,18 @@ export class ContextManager {
 				lastWrite.set(path,index);
 			}
 			if (path && call.name === "read") paths.add(path);
-			if (!["read","bash","grep","find","ls"].includes(call.name) || m.content.length < 1500) continue;
+			const web = researchTools.has(call.name);
+			if (web && (!archiveResearch || !historical.has(entry.id))) {
+				if (!currentResearch.has(m.content)) {
+					if (m.content.length >= 1500) currentResearch.add(m.content);
+					continue;
+				}
+				fullCopies.add(index);
+			}
+			if ((!web && !["read","bash","grep","find","ls"].includes(call.name)) || m.content.length < 1500) continue;
 			const key = digest(entry.id + "\0" + m.content);
 			const item = {entry:entry.id,tool:call.name,text:m.content,path,size:Buffer.byteLength(m.content)};
-			rows.push({index,key,item,limit:call.name === "read" ? 16000 : 8000,stale:false});
+			rows.push({index,key,item,limit:web ? 5000 : call.name === "read" ? 16000 : 8000,stale:false});
 		}
 		for (const row of rows) {
 			if (row.item.path) row.stale = (lastWrite.get(row.item.path) ?? -1) > row.index;
@@ -237,14 +314,24 @@ export class ContextManager {
 			this.bytes += cost;
 			return true;
 		};
+		const known = new Set<string>();
+		for (const {key,item} of rows) {
+			if (!researchTools.has(item.tool)) continue;
+			if (known.has(item.text)) duplicates.add(key);
+			known.add(item.text);
+		}
 		const microKeys = new Set<string>();
 		const superseded: [string,Evidence][] = [];
 		let intact = 0;
 		for (let i=rows.length-1;i>=0;i--) {
 			const row = rows[i];
 			const {key,item} = row;
+			// Exact repeats have a complete copy earlier in this very request.
+			// No key is needed. Re-evaluate on every projection so that pruning,
+			// filtering or changing branches can never leave a dangling reference.
+			if (fullCopies.has(row.index)) continue;
 			const micro = previouslyReduced.has(key) || (prune && candidates.has(row));
-			if (!micro && item.text.length <= row.limit) continue;
+			if (!micro && !duplicates.has(key) && item.text.length <= row.limit) continue;
 			const evidence = windows ? {...item,portable:true,text:"",size:1024} : item;
 			if (row.stale) {
 				superseded.push([key,evidence]);
@@ -276,8 +363,15 @@ export class ContextManager {
 				messages[index] = {...messages[index],content};
 				continue;
 			}
+			if (fullCopies.has(index)) {
+				const content = "[rcompact: Exact duplicate. The full, identical tool result is already visible earlier in this request. Use that copy.]";
+				messages[index] = {...messages[index],content};
+				saved += item.text.length-content.length;
+				repeats++;
+				continue;
+			}
 			if (!selected.has(key)) continue;
-			const repeat = seen.has(item.text);
+			const repeat = researchTools.has(item.tool) ? duplicates.has(key) : seen.has(item.text);
 			seen.add(item.text);
 			const micro = microKeys.has(key);
 			if (micro) this.reduced.add(key);
@@ -286,6 +380,7 @@ export class ContextManager {
 			const marker = "\n[rcompact: "+(repeat?"repeat, ":"")+"excerpt of "+item.text.length+" chars. rcompact_page key="+key+" with offset or find.]\n";
 			let content = item.text.slice(0,boundaryAt(item.text,keep))+marker+
 				item.text.slice(boundaryAt(item.text,item.text.length-keep));
+			if (researchTools.has(item.tool)) content = researchExcerpt(item.text,marker,repeat);
 			if (recall?.key === key) {
 				const pos = recall.pos;
 				const passage = item.text.slice(boundaryAt(item.text,Math.max(0,pos-200)),boundaryAt(item.text,pos+400));
@@ -294,7 +389,10 @@ export class ContextManager {
 			const requested = windows?.get(key);
 			if (requested && !row.stale && !changedAfter(branch,item,ctx.cwd)) {
 				const {offset,find} = requested;
-				content = marker+pageWindow(item.text,offset,find);
+				const page = pageWindow(item.text,offset,find);
+				if (researchTools.has(item.tool)) {
+					if (page.startsWith("Historical tool output")) content += "\n"+page;
+				} else content = marker+page;
 			}
 			saved += item.text.length-content.length;
 			messages[index] = {...messages[index],content};

@@ -12,6 +12,9 @@ traceable, and future releases are versioned from here.
 
 ### Added
 
+- Keep fresh web results visible, reference identical copies, and page older
+  research with source headers and selected passages as the session grows.
+
 - After a checkpoint, excerpt large marked background blocks and numeric
   traces labelled as context only. Keep the original message in the session
   and support paging through the excerpt with `rcompact_page`.

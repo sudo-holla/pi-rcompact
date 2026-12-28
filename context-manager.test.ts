@@ -327,3 +327,104 @@ test("explicit background blocks are pageable in a resumed session",()=>{
  const page=projectBackground([m,call],branch,true)[0].content;
  assert.ok(page.includes("TARGET") && page.endsWith("End") && page.length<4500);
 });
+
+function researchFixture(maxBytes?:number) {
+	const f = fixture(maxBytes);
+	f.ctx.model.contextWindow=30000;
+	function user() {
+		const message = {role:"user",content:"Please continue."};
+		f.branch.push({id:"user"+f.branch.length,type:"message",message});
+		f.messages.push(message);
+	}
+	user();
+	return {...f,user};
+}
+
+test("distinct current web evidence stays intact and prior sources are pageable",()=>{
+	for (const name of ["web_search","batch_web_fetch","get_search_content","web_fetch"]) {
+		const f=researchFixture();
+		const text="one".repeat(3000)+"\n> URL: https://bulletin.example/two\n"+"x".repeat(4000)+"specific finding"+"y".repeat(4000);
+		f.add(name,text);
+		assert.equal(f.run().at(-1).content,text);
+		f.user();
+		const view=f.run()[2];
+		assert.ok(view.content.length<text.length/2);
+		assert.match(view.content,/https:\/\/bulletin.example\/two/);
+		assert.match(f.state.page(f.ctx,key(view),0,"specific finding"),/specific finding/);
+		f.add(name,text);
+		const repeat=f.run();
+		assert.equal(repeat[2].content,view.content,"new copy must not invalidate earlier prefix");
+		assert.equal(repeat.at(-1).content,text);
+		assert.equal(f.messages[2].content,text);
+	}
+});
+
+test("deduplicate exact web repeats only while a full copy remains visible",()=>{
+	const f=researchFixture();
+	f.add("web_fetch",big);
+	f.add("web_fetch",big);
+	f.add("web_fetch",big+" correction");
+	const v=f.run();
+	assert.equal(v[2].content,big);
+	assert.match(v[4].content,/Exact duplicate/);
+	assert.equal(v[6].content,big+" correction");
+	assert.doesNotMatch(v[4].content,/key=/);
+	f.messages.splice(1,2);
+	assert.equal(f.run()[2].content,big);
+	f.messages[2].content="filtered";
+	f.add("web_fetch",big);
+	assert.equal(f.run().at(-1).content,big);
+});
+
+test("no shortening for failed web tools, absent paging, unknown tools or exhausted page store",()=>{
+	for(const condition of ["error","disabled","other","capacity"]){
+		const f=researchFixture(condition==="capacity"?1:undefined);
+		f.add(condition==="other"?"unlisted_tool":"web_search",big,condition==="error");
+		f.user();
+		if(condition==="disabled") f.payload.tools=[];
+		assert.equal(f.run()[2].content,big);
+	}
+});
+
+test("web content stays in its own tool result and is not promoted to user recall",()=>{
+	const f=researchFixture();
+	f.add("get_search_content",big);
+	f.user();
+	const k=key(f.run()[2]);
+	f.branch.push({type:"compaction",id:"cut",firstKeptEntryId:f.branch.at(-1).id});
+	f.state.checkpoint(f.ctx);
+	f.messages.splice(0,3);
+	f.run();
+	assert.match(f.state.page(f.ctx,k),/Unavailable/);
+});
+
+test("portable research paging resolves a literal without overwriting source metadata",()=>{
+	const f=researchFixture();
+	f.add("batch_web_fetch","> URL: https://archive.example/item\n"+big);
+	f.user();
+	const call=f.branch[1].message.content[0];
+	const messages=[f.branch[0].message,f.branch[1].message,
+		{...f.branch[2].message,content:[{type:"text",text:f.messages[2].content}]},f.branch[3].message];
+	const view=f.state.portable(messages,f.ctx,20000,true);
+	const id=key({content:view[2].content[0].text});
+	const lookup={role:"assistant",content:[{type:"toolCall",id:"page",name:"rcompact_page",arguments:{key:id,find:"NEEDLE_VALUE"}}]};
+	const next=f.state.portable([...messages,lookup],f.ctx,20000,true)[2];
+	assert.equal(next.toolCallId,call.id);
+	assert.match(next.content[0].text,/archive.example\/item/);
+	assert.match(next.content[0].text,/NEEDLE_VALUE=357/);
+});
+
+test("short sessions retain warm web prefixes while exact duplicates cost less",()=>{
+	const f=researchFixture();
+	f.ctx.model.contextWindow=196608;
+	f.add("web_fetch",big);
+	f.user();
+	assert.equal(f.run()[2].content,big);
+	f.add("web_fetch",big);
+	assert.equal(f.run()[2].content,big);
+	assert.match(f.run().at(-1).content,/Exact duplicate/);
+	f.add("batch_web_fetch","v".repeat(180000));
+	assert.equal(f.run()[2].content,big);
+	f.user();
+	assert.match(f.run()[2].content,/rcompact_page/);
+});
