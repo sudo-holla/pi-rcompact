@@ -263,6 +263,19 @@ from the filtered text archive is specific to the captured path. The dashboard
 shows the selected mode. A model switch resets temporary pages and preserves
 branch pins.
 
+**Web research.** With context management and paging enabled, rcompact
+keeps the first copy of a new search or page in full. For results of at
+least 1,500 characters, an exact duplicate can refer to a full copy earlier
+in the same request. Once visible web output from earlier user turns
+reaches roughly one quarter of usable context (estimated at four characters
+per token), older results over 5,000 characters become eligible for paging.
+Supported tools are `web_search`, `batch_web_fetch`, `web_fetch` and
+`get_search_content`. Excerpts keep the beginning, end, recognized source
+headers and selected lines. Retrieve exact quotations and table rows with
+`rcompact_page` before citing them. Web pages stay in the original tool
+role and expire from the page store when they leave context. Reopen the
+source if needed. Shortening history can reduce prefix cache reuse.
+
 **Tool output.** Large successful text results from read (16,000 characters),
 bash, grep, find and ls (8,000) retain their beginning and end. Pi's transcript
 is unchanged. A model can call `rcompact_page` with the displayed key and an
