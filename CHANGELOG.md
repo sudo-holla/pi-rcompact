@@ -12,6 +12,9 @@ traceable, and future releases are versioned from here.
 
 ### Added
 
+- Preserve tool schemas during local Sushi checkpoints with `keep_tool_prefix`.
+  Tool calls stay disabled. Older servers that reject the field get a retry without it.
+
 - Keep fresh web results visible, reference identical copies, and page older
   research with source headers and selected passages as the session grows.
 

@@ -13,8 +13,8 @@ const splash = {provider: 'splash', api: 'openai-completions', id: 'qwen-splash'
 const omlx = {provider: 'omlx', api: 'openai-completions', id: 'qwen', baseUrl: 'http://127.0.0.1:8001/v1'};
 const other = {provider: 'vendorx', api: 'openai-completions', id: 'model-x', baseUrl: 'https://api.vendorx.test/v1'};
 
-test('the built-in grants reproduce the historical provider-id behaviour', () => {
-  assert.deepEqual([...capabilitiesFor(sushi)].sort(), ['briefReasoningInstruction', 'prefillCapacityRecovery', 'reasoningBudget']);
+test('built-in capabilities are specific to each engine', () => {
+  assert.deepEqual([...capabilitiesFor(sushi)].sort(), ['briefReasoningInstruction', 'keepToolPrefix', 'prefillCapacityRecovery', 'reasoningBudget']);
   assert.deepEqual([...capabilitiesFor(splash)].sort(), ['engineRestartErrors', 'outputHeadroomGuard', 'prefixCacheCapture']);
   assert.deepEqual([...capabilitiesFor(omlx)], ['prefixCacheCapture', 'omlxTemplateTools']);
   assert.equal(capabilitiesFor(other).size, 0);
@@ -53,7 +53,7 @@ test('"none" removes built-in grants and a later rule can re-add a subset', () =
 
 test('"all" grants every capability and an invalid list contributes nothing', () => {
   configureEngineCapabilities({'sushi/*': 'all'});
-  assert.equal(capabilitiesFor(sushi).size, 8);
+  assert.equal(capabilitiesFor(sushi).size, 9);
   configureEngineCapabilities({'vendorx': ['not-a-capability', 'prefixCacheCapture']});
   assert.deepEqual([...capabilitiesFor(other)], ['prefixCacheCapture']);
   configureEngineCapabilities(undefined);

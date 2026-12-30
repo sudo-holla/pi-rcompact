@@ -1375,15 +1375,13 @@ export default function (pi: ExtensionAPI) {
 		if (settings.thinkingBudgets !== undefined) {
 			streamOptions.thinkingBudgets = settings.thinkingBudgets;
 		}
-		// Splash keeps tool descriptions in its prompt under tool_choice=none,
-		// preserving the cache prefix while disabling calls during summarization.
+		// Disable tool execution even when the engine keeps the schemas for prefix reuse.
 		if (preserveCacheTail) {
 			streamOptions.samplingParams = { tool_choice: "none" };
 			// Pi normally collapses system messages to the beginning of this
 			// provider's request. Promote only the appended summary instruction
 			// AFTER that conversion, keeping the real conversation prefix intact.
-			// Splash advertises native in-place later-system support for this model.
-			streamOptions.onPayload = (payload: unknown) => summaryPayload(payload, snapshot!, promptText);
+			streamOptions.onPayload = (payload: unknown) => summaryPayload(payload, snapshot!, promptText, model);
 		}
 		// Thinking level for the summarization call. Defaults to "low": the
 		// summary is short structured output, and inheriting a high session
@@ -1448,11 +1446,14 @@ export default function (pi: ExtensionAPI) {
 		let reviewController: AbortController | undefined;
 		let draftReview: DetachedReviewJob | undefined;
 		let capacityRecovery=false;
+		let prefixRejected = false;
+		let sentToolPrefix = false;
 		let emptySummaryRecovery=false;
 		let summaryRecovery=false;
 		let appliedSummaryPolicy: { thinkingBudget: number; focusedExtraction: boolean } | undefined;
 		let totalOutputTokens=0,totalPromptTokens=0,totalCacheRead=0,summaryStageMs=0;
 		const produce = async (instruction=promptText,outputLimit=maxTokens) => {
+			sentToolPrefix = false;
 			const focused = omlxBudget !== undefined && inferencePhase === "summary";
 			if (focused && !summaryRecovery) {
 				instruction += "\nOutput the factual checkpoint now. Use EXACTLY these section headings, in this order:\n" +
@@ -1497,6 +1498,8 @@ export default function (pi: ExtensionAPI) {
 				onPayload: preserveCacheTail
 					? (payload: unknown) => {
 						const body=checkpointPayload(summaryPayload(payload, snapshot!, instruction, model), summaryBudget, templateBudget);
+						if (prefixRejected) delete body.keep_tool_prefix;
+						sentToolPrefix = body.keep_tool_prefix === true;
 						return capacityRecovery ? freshSummaryPrefix(body, `${telemetry!.id}:${attemptCount}`) : body;
 					}
 					: summaryBudget !== undefined
@@ -1548,7 +1551,14 @@ export default function (pi: ExtensionAPI) {
 			const marker=new Error("Local Sushi capacity refusal");
 			let refusal:AssistantMessage|undefined;
 			try{return await retryAssistantCall(async()=>{
-				const result=await producer();
+				let result = await producer();
+				// Strict older servers may reject the opt-in. Keep tools disabled on the retry and any reviews.
+				if (sentToolPrefix && result.stopReason === "error" && !signal.aborted &&
+					/\bkeep_tool_prefix\b/i.test(result.errorMessage ?? "") &&
+					/\b(unknown|unrecognized|unsupported|unexpected|not supported|not allowed|not permitted)\b/i.test(result.errorMessage ?? "")) {
+					prefixRejected = true;
+					result = await producer();
+				}
 				if(result.stopReason==='error'&&isSushiPrefillRefusal(model,result.errorMessage)){refusal=result;throw marker;}
 				return result;
 			},retryPolicy,signal);}catch(error){if(error===marker&&refusal)return refusal;throw error;}
