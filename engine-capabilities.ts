@@ -19,6 +19,8 @@ export type EngineCapability =
 	| "prefillCapacityRecovery"
 	/** Keeps prefix affinity for an identical request body, so capturing the final request pays off. */
 	| "prefixCacheCapture"
+	/** Retain tool schemas during Chat Completions with tool_choice: "none". */
+	| "keepToolPrefix"
 	/** Can render template-only tools with API tool calling disabled, using oMLX schema normalization. */
 	| "omlxTemplateTools"
 	/** Reserves context for output, so a near-full prompt needs a tokenizer-preflight headroom fit. */
@@ -38,14 +40,14 @@ export interface EngineModel {
 
 /** Fallback grants when nothing is configured: exactly the historical provider-id behaviour. */
 const BUILTIN: Record<string, EngineCapability[]> = {
-	sushi: ["reasoningBudget", "briefReasoningInstruction", "prefillCapacityRecovery"],
+	sushi: ["reasoningBudget", "briefReasoningInstruction", "prefillCapacityRecovery", "keepToolPrefix"],
 	splash: ["prefixCacheCapture", "outputHeadroomGuard", "engineRestartErrors"],
 	omlx: ["prefixCacheCapture", "omlxTemplateTools"],
 };
 
 const ALL: EngineCapability[] = [
 	"reasoningBudget", "briefReasoningInstruction", "prefillCapacityRecovery",
-	"prefixCacheCapture", "outputHeadroomGuard", "engineRestartErrors", "omlxTemplateTools", "checkpointRecovery",
+	"prefixCacheCapture", "keepToolPrefix", "outputHeadroomGuard", "engineRestartErrors", "omlxTemplateTools", "checkpointRecovery",
 ];
 
 export type CapabilityRule = EngineCapability[] | "all" | "none" | "sushi" | "splash" | "omlx";

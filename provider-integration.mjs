@@ -17,6 +17,11 @@ const server=http.createServer(async(req,res)=>{
  let raw='';for await(const b of req)raw+=b;
  const payload=JSON.parse(raw);
  calls.push(payload);
+ if(payload.model==='legacy' && 'keep_tool_prefix' in payload){
+  res.writeHead(400,{'Content-Type':'application/json'});
+  res.end(JSON.stringify({error:{message:'Unknown field: keep_tool_prefix',type:'invalid_request_error'}}));
+  return;
+ }
  const answer=raw.includes('COMPACTING AGENT')||raw.includes('CACHED CHECKPOINT SCOPE')?summary:'ACK';
  res.writeHead(200,{'Content-Type':'text/event-stream'});
  function event(type,data={}) {res.write('event: '+type+'\ndata: '+JSON.stringify({type,...data})+'\n\n');}
@@ -51,6 +56,7 @@ const providers={};
 const rows=[
  ['sushi','reasoner',true],['sushi','plain',false],['omlx','plain',false],
  ['renamed','other',true],['independent','tiny',false],
+ ['alias','renamed-sushi',false],['sushi','legacy',false],
  ['fixture-claude','plain',false,'anthropic-messages'],
  ['fixture-responses','plain',false,'openai-responses'],
 ];
@@ -59,7 +65,7 @@ for(const [provider,id,reasoning,api='openai-completions'] of rows) {
  p.models.push({id,name:id,reasoning,input:['text'],contextWindow:32768,maxTokens:4096,cost:{input:0,output:0,cacheRead:0,cacheWrite:0}});
 }
 const settings={compaction:{enabled:false,reserveTokens:4096,keepRecentTokens:256},
- betterCompaction:{enabled:true,contextManager:true,verify:false,sushiThinkingBudget:512,engineCapabilities:{renamed:'omlx'}},
+ betterCompaction:{enabled:true,contextManager:true,verify:false,sushiThinkingBudget:512,engineCapabilities:{renamed:'omlx',alias:'sushi'}},
  retry:{enabled:false,provider:{maxRetries:0}}};
 for(const [name,data] of Object.entries({settings,models:{providers},auth:{}}))fs.writeFileSync(path.join(agentDir,name+'.json'),JSON.stringify(data));
 let session;
@@ -129,6 +135,8 @@ try{
    assert.match(revoked.content[0].text,/Unavailable/);
   }
   const beforeCheckpoint=calls.at(-1);
+  assert.ok(!('keep_tool_prefix' in beforeCheckpoint));
+  const start=calls.length;
   const checkpoint=await session.compact('Keep checkpoint 812.');
   assert.match(checkpoint.summary,/812/);
   const ask=calls.at(-1);
@@ -136,6 +144,19 @@ try{
   if(api==='openai-completions')assert.deepEqual(ask.messages.slice(0,-1),beforeCheckpoint.messages);
   assert.equal(ask.reasoning_budget_tokens,reasoning && provider==='sushi'?512:undefined);
   assert.equal(!!ask.chat_template_kwargs?.tools,['omlx','renamed'].includes(provider));
+  const keep=provider==='sushi'||provider==='alias';
+  assert.equal(calls.length-start,id==='legacy'?2:1);
+  if(keep){
+   assert.equal(calls[start].keep_tool_prefix,true);
+   assert.equal(ask.tool_choice,'none');
+   assert.equal(ask.parallel_tool_calls,false);
+   assert.deepEqual(ask.tools,beforeCheckpoint.tools);
+   if(id==='legacy'){
+    const {keep_tool_prefix,...original}=calls[start];
+    assert.deepEqual(ask,original);
+   }
+  }
+  if(!keep||id==='legacy')assert.ok(!('keep_tool_prefix' in ask));
   assert.deepEqual(errors,[]);
   console.log('PASS',tag,api,checkpoint.details.cacheStrategy);
  }

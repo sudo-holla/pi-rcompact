@@ -165,6 +165,7 @@ take precedence. Non-reasoning models skip thinking budgets.
 | `prefillCapacityRecovery` | One retry with a fresh cache prefix when the engine reports a prefill that does not fit | `sushi` |
 | `prefixCacheCapture` | Capture the exact final request and summarize against it (prefix affinity) | `splash`, `omlx` |
 | `checkpointRecovery` | Retry one thinking-only or malformed checkpoint on a loopback OpenAI completions endpoint. Preserves the engine’s reasoning settings unless it also supports reasoning budgets. A second failure preserves the original session. | Opt-in |
+| `keepToolPrefix` | Send `keep_tool_prefix: true` with captured tools and `tool_choice: "none"` on loopback Chat Completions. If the server explicitly rejects this field, retry once without it. | `sushi` |
 | `omlxTemplateTools` | Preserve normalized tool schemas in the prompt on loopback oMLX while the summary request disables tool calls | `omlx` |
 | `outputHeadroomGuard` | Tokenizer preflight that fits the prompt into the context the engine has left for output | `splash` |
 | `engineRestartErrors` | Treat a 503 reported inside an HTTP 200 SSE stream as the retryable error it is | `splash` |
@@ -177,6 +178,10 @@ take precedence. Non-reasoning models skip thinking budgets.
   "splash/legacy-*": "none"
 }
 ```
+
+Sushi builds with [#1667](https://github.com/beamivalice/sushi/pull/1667) can reuse
+the tool prefix when summarizing a captured conversation. The schemas count toward
+the context limit even on a cache miss. Reuse still depends on a matching checkpoint.
 
 `/rcompact` prints the capabilities granted to the current model. A grant only decides what an
 engine supports: transport trust stays separate, so generation-time parameters and tokenizer

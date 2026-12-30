@@ -96,6 +96,28 @@ test('oMLX summaries keep normalized tools in the template and disable API tool 
   assert.equal(summaryPayload({ messages: [] }, snapshot, 'Summarize', { ...model, baseUrl: 'https://example.test' }).chat_template_kwargs, undefined);
 });
 
+test('keep_tool_prefix is scoped to local Chat Completions checkpoints with captured tools',()=>{
+  const {snapshot}=fixture();
+  const model={provider:'sushi',api:'openai-completions',baseUrl:'http://127.0.0.1:8000/v1'};
+  const body={messages:[]};
+  const out=summaryPayload(body,snapshot,'Summarize',model);
+  assert.equal(out.keep_tool_prefix,true);
+  assert.equal(out.tool_choice,'none');
+  assert.equal(out.parallel_tool_calls,false);
+  assert.deepEqual(out.tools,snapshot.payload.tools);
+  assert.ok(!('keep_tool_prefix' in snapshot.payload));
+  for(const change of [{provider:'omlx'},{provider:'other'},{api:'openai-responses'},{baseUrl:'https://example.org/v1'}]){
+    const other=summaryPayload(body,snapshot,'Summarize',{...model,...change});
+    assert.ok(!('keep_tool_prefix' in other));
+  }
+  for(const tools of [undefined,[]]){
+    const empty={...snapshot,payload:{...snapshot.payload,tools}};
+    const out=summaryPayload({...body,keep_tool_prefix:true},empty,'Summarize',model);
+    assert.ok(!('keep_tool_prefix' in out));
+    assert.ok(!('tool_choice' in out));
+  }
+});
+
 test('checkpoint metadata never impersonates a user turn or changes the captured prefix',()=>{
  const {snapshot}=fixture();
  const messages=structuredClone(snapshot.payload.messages);

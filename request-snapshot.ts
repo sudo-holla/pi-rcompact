@@ -172,10 +172,13 @@ export function summaryPayload(body: any, snapshot: Snapshot, instruction: strin
   };
   if (snapshot.payload.tools) result.tools = captured.tools;
   else delete result.tools;
+  delete result.keep_tool_prefix;
   if (!Array.isArray(result.tools) || !result.tools.length) {
     delete result.tools;
     delete result.tool_choice;
     delete result.parallel_tool_calls;
+  } else if (model?.api === "openai-completions" && isLoopbackHttp(model) && hasCapability(model, "keepToolPrefix")) {
+    result.keep_tool_prefix = true;
   }
   if (model?.reasoning === false) {
     for (const key of ["thinking_budget","reasoning_budget_tokens","reasoning_effort","reasoning","thinking"]) delete result[key];
